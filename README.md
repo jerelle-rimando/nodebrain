@@ -1,7 +1,9 @@
-# 🧠 NodeBrain — AI Agent Command Center
+# NodeBrain
+**Record your work. Never do it again.**
+
 <img width="3174" height="633" alt="Transparent_Github_Readme_Logo" src="https://github.com/user-attachments/assets/60c2952b-3f3d-4a88-83e3-2d23e7765fcd" />
 
-NodeBrain™ is a free, open-source, and local-first (with potential for web deployment) desktop app that records the tasks you do on websites and replays them for you, with optional AI agents if you want them.
+NodeBrain is a free, open-source desktop app that records a repetitive task you do in your browser once, then does it for you. Everything runs on your own computer. AI agents are optional and nothing needs downloading to record and replay.
 
 > ⚠️ **Windows users:** NodeBrain is currently unsigned. Windows SmartScreen may show a warning on first install. Click "More info" → "Run anyway" to proceed. NodeBrain is fully open source — you can review every line of code on GitHub.
 
@@ -11,11 +13,11 @@ Show NodeBrain a task you do on a website once, and it repeats it whenever you a
 
 ## Overview 🔎
 
-NodeBrain is designed to act as a **command center for AI-driven automation**.
+NodeBrain records a task once and replays it for you, step by step, so you can see exactly what it does. AI agents are an optional layer on top.
 
 Instead of opaque assistants or autonomous systems you cannot inspect, NodeBrain provides **transparent, controllable workflows** where every task, dependency, and integration is visible.
 
-The system revolves around persistent AI agents that can:
+If you add AI, you can also run persistent agents that can:
 
 - execute scheduled tasks using natural language (e.g. "every morning at 9am")
 - interact with external APIs and tools via MCP (Model Context Protocol)
@@ -234,7 +236,7 @@ NodeBrain is designed primarily for:
 - automation enthusiasts
 - AI workflow designers
 
-If you want an AI system that behaves more like a **command center for automation** than a black-box assistant, NodeBrain is built for that.
+If you want automation you can watch and correct, rather than a black-box assistant, NodeBrain is built for that.
 
 ---
 
