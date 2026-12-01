@@ -1,11 +1,11 @@
 # 🧠 NodeBrain — AI Agent Command Center
 <img width="3174" height="633" alt="Transparent_Github_Readme_Logo" src="https://github.com/user-attachments/assets/60c2952b-3f3d-4a88-83e3-2d23e7765fcd" />
 
-NodeBrain™ is a free, open-source, and local-first (with potential for web deployment) desktop platform for building and running AI agents that actually do things.
+NodeBrain™ is a free, open-source, and local-first (with potential for web deployment) desktop app that records the tasks you do on websites and replays them for you, with optional AI agents if you want them.
 
 > ⚠️ **Windows users:** NodeBrain is currently unsigned. Windows SmartScreen may show a warning on first install. Click "More info" → "Run anyway" to proceed. NodeBrain is fully open source — you can review every line of code on GitHub.
 
-Agents are created from chat and turned into persistent nodes in a visual graph. They can execute tasks on schedule, interact with external tools, and run structured workflows while you monitor everything in real time.
+Show NodeBrain a task you do on a website once, and it repeats it whenever you ask. Recording and replaying workflows needs no AI, no download and no API key. If you add AI, you can ask about a site's workflows in chat, and install agents from the Templates tab: they appear as nodes in a visual graph, run tasks on a schedule, and use external tools while you monitor everything in real time.
 
 ---
 
@@ -130,8 +130,8 @@ NodeBrain is model-agnostic and works with any of the following out of the box:
 - The vault key is read once at startup, held in memory, and removed from the process environment before any integration starts — MCP servers cannot read it or decrypt your stored credentials
 - All API keys are encrypted with AES-256 before being stored locally
 - Your agent definitions, credentials, task history, RAG memory, and workflow-run pictures are stored only on your machine and are never sent to NodeBrain. Data leaves your machine in these cases: when you use a hosted provider, the content your agents process is sent to that provider's API; integrations send data to their own services (e.g. a Telegram message goes to Telegram's API); and, only if you opt in, anonymous usage telemetry (event names, counts, timings, error categories, app version, OS, and a random install ID) is sent to NodeBrain. Telemetry is off by default and never includes prompts, agent names, file paths, message contents, or credentials — see [PRIVACY.md](PRIVACY.md). Use Ollama if you need inference to stay fully local.
-- The database is stored at `%APPDATA%\NodeBrain\data\nodebrain.db` (Windows) or `~/Library/Application Support/NodeBrain/data/nodebrain.db` (Mac). It is never inside the install directory.
-- When a workflow run ends, NodeBrain saves a picture of the page as it was then. If a step stops while the browser window is showing, it also saves a picture of that step. The pictures go in `%APPDATA%\NodeBrain\data\workflow-runs` (Windows) or `~/Library/Application Support/NodeBrain/data/workflow-runs` (Mac). They are ordinary, unencrypted PNG files and can show the details you entered on the site. A password never shows as readable text in them: a password box is either blank or shows dots. Runs usually happen in a minimized window, which Chrome won't take a screenshot of, so in that case NodeBrain first saves a copy of the page there as an MHTML file (`final.png.mhtml`), draws the picture from that copy, and then deletes it. While it exists, the copy holds the page's text, markup and images. It does not hold values typed into form fields, and Chrome leaves out hidden form fields. It does hold any value the site itself writes into the page markup, which on some sites includes a password field, so no copy is made in a run that used a saved sign-in, and a minimized run of that kind has no final picture. If NodeBrain is closed during the second or so a copy exists, it is deleted the next time NodeBrain starts. No picture or copy is taken once the run has shown a saved secret other than a masked password. Deleting a workflow deletes everything saved for its runs, and **Settings → Reset all data** deletes all of it.
+- The database is stored at `%APPDATA%\NodeBrain\data\nodebrain.db`. It is never inside the install directory.
+- When a workflow run ends, NodeBrain saves a picture of the page as it was then. If a step stops while the browser window is showing, it also saves a picture of that step. The pictures go in `%APPDATA%\NodeBrain\data\workflow-runs`. They are ordinary, unencrypted PNG files and can show the details you entered on the site. A password never shows as readable text in them: a password box is either blank or shows dots. Runs usually happen in a minimized window, which Chrome won't take a screenshot of, so in that case NodeBrain first saves a copy of the page there as an MHTML file (`final.png.mhtml`), draws the picture from that copy, and then deletes it. While it exists, the copy holds the page's text, markup and images. It does not hold values typed into form fields, and Chrome leaves out hidden form fields. It does hold any value the site itself writes into the page markup, which on some sites includes a password field, so no copy is made in a run that used a saved sign-in, and a minimized run of that kind has no final picture. If NodeBrain is closed during the second or so a copy exists, it is deleted the next time NodeBrain starts. No picture or copy is taken once the run has shown a saved secret other than a masked password. Deleting a workflow deletes everything saved for its runs, and **Settings → Reset all data** deletes all of it.
 - On Windows, uninstalling asks whether to also remove the downloaded local AI model and engine (`%LOCALAPPDATA%\NodeBrain`, kept by default) and your workflows, run pictures, saved passwords and site sign-ins (`%APPDATA%\NodeBrain` plus the vault key in Credential Manager, kept by default). Updates never remove either.
 - Never commit your `.env` file — it is already in `.gitignore`
 
@@ -150,7 +150,7 @@ NodeBrain is provided **as-is** with no warranty of any kind, express or implied
 NodeBrain is built around several primary systems:
 
 ### Dashboard ⚙️
-The home screen. On the left, the workflows you have recorded on one website: run them, follow a run, or fix one that stopped. On the right, a chat that knows that site's workflows; its header picks which site you are looking at.
+The home screen. On the left, **Ask about this site**: a chat that knows one website's workflows, whose header picks which site you are looking at. It starts folded away if you chose not to use AI. On the right, the workflows you have recorded on that site: run them, follow a run, or fix one that stopped.
 
 ### NodeGraph 🌐
 Visualize agents and their execution status in a live graph interface. Each agent's panel has a chat button that opens a conversation with that agent beside the graph. The Logs button groups every agent run into a summary card showing what it did and whether it succeeded. Click any node to open a detail panel showing agent configuration, task history, and a direct run interface. Node border colors reflect live status — purple for running, red for error. Scheduled agents display their next run time directly on the node.
@@ -181,17 +181,10 @@ NodeBrain supports the following integrations and their agent-accessible tools:
 | Notion | Read/write pages, query databases | Ready |
 | Web Search | Web search, fetch article content (no API key required) | Ready |
 | Local Filesystem | Read/write files, list directories | Ready |
-| Gmail | Read and send email | Requires Google Cloud setup |
-| Google Drive | List and manage files | Requires Google Cloud setup |
-| Google Docs | Create and edit documents | Requires Google Cloud setup |
-| Google Sheets | Read and write spreadsheets | Requires Google Cloud setup |
-| Google Calendar | Create and manage events | Requires Google Cloud setup |
 
 Built-in integrations are pinned to specific, tested package versions — they do not silently pull new code from npm on launch. Versions are updated deliberately in each NodeBrain release.
 
 You can also connect **any custom MCP server** via the Integrations tab by providing its install command. Custom servers may run locally (via `npx`, `uvx`, or `node`; these need [Node.js](https://nodejs.org) or, for `uvx`, [uv](https://docs.astral.sh/uv/) installed — the built-in integrations don't) or connect to a remote host if you provide an HTTP(S) URL. Remote servers execute on someone else's infrastructure, not yours — only add servers from sources you trust.
-
-> Google Workspace integrations require setting up your own Google Cloud project and OAuth credentials. See [docs/google-oauth-setup.md](docs/google-oauth-setup.md) for instructions.
 
 ---
 
@@ -214,7 +207,7 @@ When an agent runs a task, it executes in an agentic loop:
 4. Feed results back to the model
 5. Repeat until the model returns a final answer
 
-This loop supports a maximum of 15 tool iterations per task to prevent runaway execution.
+To prevent runaway execution, a task stops after 30 steps of this loop by default. Each agent's **Max steps per run** setting can change that, up to 100.
 
 ---
 
@@ -266,8 +259,7 @@ Future versions may support web or hosted environments — see [Security & Archi
 
 ## Known Limitations 🚧
 
-- **Direct chat actions** — tool actions currently run through agents (created or directly invoked). One-off commands typed into the general Dashboard chat do not yet trigger tools on their own. Use an agent for action tasks. This is being addressed in an upcoming release.
-- **Google Workspace** — requires manual setup of a Google Cloud project and the `@googleworkspace/cli` installed globally. Not recommended for non-technical users yet. See [docs/google-oauth-setup.md](docs/google-oauth-setup.md).
+- **Ask about this site can't act** — the Dashboard's chat explains a site's workflows and how its runs went, but it can't run, record or fix a workflow, or use tools. Tool actions run through agents: open one on the NodeGraph and give it the task from its panel or its chat.
 - **Tool calling reliability** — varies by AI provider. OpenAI GPT-4o and Anthropic Claude have the most reliable tool calling. Groq works but may need explicit prompts for complex tool use.
 - **Agent delegation depth** — agents can delegate to sub-agents up to 3 levels deep. Wider delegation (1 parent to many children) is unlimited.
 - **Local only** — no cloud deployment, no mobile, no collaboration features yet. Cloud version is planned.
@@ -299,7 +291,7 @@ NodeBrain's local-first architecture mitigates many of these risks by design:
 - **Usage telemetry (opt-in)** — off by default. If you turn it on in the setup wizard or Settings, anonymous usage events (event names, counts, timings, error categories, app version, OS, and a random install ID) are sent to a Cloudflare Worker and D1 database controlled by NodeBrain. Prompts, agent names, file paths, message contents, and credentials are never included. Turning it off stops sending and deletes any unsent events. See [PRIVACY.md](PRIVACY.md).
 - **Custom and remote servers** — a custom MCP server you add may run locally or, if you supply an HTTP(S) URL, on a remote host. Some locally-run servers are also thin clients that forward your tool calls and credentials to a third-party cloud. Check what a server actually does before connecting it.
 
-This isn't just a v0.1 limitation — it's a deliberate architectural choice. MCP is still evolving, and the security model for multi-user, web-based deployments is not yet fully mature.
+Running locally isn't a temporary limitation — it's a deliberate architectural choice. MCP is still evolving, and the security model for multi-user, web-based deployments is not yet fully mature.
 
 By building local-first, NodeBrain avoids many server-side and multi-tenant risks that centralized agent platforms face today, while keeping control in the hands of the user.
 
