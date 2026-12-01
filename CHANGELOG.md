@@ -43,6 +43,10 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - The app's fonts now come with it, so opening NodeBrain no longer contacts Google.
 - A run that used a saved sign-in doesn't keep a final picture if its window was minimized, so no copy of a signed-in page is written to disk.
 
+### Portable version
+
+The portable version is discontinued. It could never update itself, so anyone using it stayed on the version they downloaded. Use the installer instead. It can install for just you, without admin rights.
+
 ## 0.5.1 (2026-11-14)
 
 Fixes a bug where replay could pick the wrong option from a typeahead and report the run as finished. Typing a state and pressing Enter could land on whichever suggestion was still highlighted from a moment before. Replay now waits for the suggestion to match what was typed, and checks the field afterwards — if it doesn’t match, the run stops instead of carrying on.
