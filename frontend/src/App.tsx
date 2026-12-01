@@ -45,7 +45,19 @@ export default function App() {
   const [onboardingComplete, setOnboardingComplete] = useState<boolean | null>(null);
   const [showServers, setShowServers] = useState(false);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
+  // Read from the app itself (root package.json via app.getVersion()) so the
+  // header can't drift from the release. Null while the call is in flight and
+  // in a plain browser with no Electron bridge: the header shows nothing then.
+  const [appVersion, setAppVersion] = useState<string | null>(null);
   useLiveSync();
+
+  useEffect(() => {
+    const electronAPI = (window as any).electronAPI;
+    if (!electronAPI?.getAppVersion) return;
+    electronAPI.getAppVersion()
+      .then((v: unknown) => { if (typeof v === 'string' && v) setAppVersion(v); })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const electronAPI = (window as any).electronAPI;
@@ -164,7 +176,7 @@ export default function App() {
             {showServers ? 'Servers' : activeTab === 'settings' ? 'Settings' : NAV_ITEMS.find((n) => n.id === activeTab)?.label}
           </span>
           <div className="ml-auto text-xs text-brain-text-dim font-mono">
-            v0.5.1
+            {appVersion ? `v${appVersion}` : null}
           </div>
         </header>
 
