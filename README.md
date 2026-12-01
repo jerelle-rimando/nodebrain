@@ -46,9 +46,6 @@ NodeBrain is currently unsigned. Windows may show a SmartScreen warning — clic
 - **NodeBrain-Setup-0.6.0.exe**  
   Installs NodeBrain on your system.
 
-- **NodeBrain-0.6.0-portable.exe**  
-  Run instantly without installation.
-
 ### Installation (Development)
 
 Building from source requires [Node.js](https://nodejs.org) 20 or higher. Clone the repository and install dependencies for all three parts of the project.

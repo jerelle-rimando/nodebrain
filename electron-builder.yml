@@ -72,8 +72,6 @@ win:
   target:
     - target: nsis
       arch: x64
-    - target: portable
-      arch: x64
 
 nsis:
   oneClick: false
@@ -88,9 +86,6 @@ nsis:
   # No spaces: latest.yml references this exact name, and GitHub turns spaces in
   # uploaded asset names into dots, which 404s every auto-update download.
   artifactName: ${productName}-Setup-${version}.${ext}
-
-portable:
-  artifactName: NodeBrain-${version}-portable.exe
 
 publish:
   provider: github

@@ -20,7 +20,7 @@ The root `package.json` is the only version that matters. The installer names, `
 - `package.json`: `"version": "X.Y.Z"`
 - `package-lock.json`: the two `"version"` fields at the top
 - `backend/package-lock.json`: the `"version"` under `"..": {`
-- `README.md`: the two file names under **Installation (Recommended)**
+- `README.md`: the installer file name under **Installation (Recommended)**
 - `SECURITY.md`: the **Supported Versions** row, when the minor version changes
 
 ## 3. Update the CHANGELOG
@@ -58,14 +58,13 @@ On GitHub, go to **Releases → Draft a new release**:
 
 Save it as a draft.
 
-## 7. Upload the four build files
+## 7. Upload the three build files
 
 From `dist-electron/`:
 
 - `latest.yml`, which auto-update reads (without it, installed copies never update)
 - `NodeBrain-Setup-X.Y.Z.exe`, the installer
 - `NodeBrain-Setup-X.Y.Z.exe.blockmap`, used by auto-update to download only what changed
-- `NodeBrain-X.Y.Z-portable.exe`, the portable app
 
 ## 8. Upload a second copy of the installer named `NodeBrain-Setup.exe`
 
