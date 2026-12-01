@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| 0.3.x | ✅ Active |
+| 0.6.x | ✅ Active |
 
 Only the latest release receives security updates. Older versions are not patched.
 
