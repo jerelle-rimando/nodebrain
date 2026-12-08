@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Tray, Menu, dialog, nativeImage, MessageBoxReturnValue, powerMonitor } from 'electron';
+import { app, BrowserWindow, ipcMain, Tray, Menu, dialog, nativeImage, MessageBoxReturnValue, powerMonitor, session } from 'electron';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { spawn, spawnSync, ChildProcess } from 'child_process';
@@ -125,6 +125,13 @@ let tray: Tray | null = null;
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcess | null = null;
 
+// The backend's launch key (backend/src/security/apiGuard.ts): made fresh at
+// every launch, handed to the backend over its private IPC channel, and added
+// to the app's own /api requests by Electron (attachApiKeyToAppRequests).
+// Never put in the environment, never logged, never readable by the page.
+const API_KEY = crypto.randomBytes(32).toString('base64url');
+const API_KEY_HEADER = 'x-nodebrain-key';
+
 // The origins the app's own page is served from, for the backend's Origin
 // check. In dev the page comes from Vite on FRONTEND_PORT.
 function frontendOrigins(): string[] {
@@ -132,11 +139,32 @@ function frontendOrigins(): string[] {
   return [...ports].flatMap((p) => [`http://localhost:${p}`, `http://127.0.0.1:${p}`]);
 }
 
+// The app's own page reaches the backend through the frontend server's /api.
+// Electron's network layer adds the launch key to those requests, so the
+// page's scripts never see it (request headers added here aren't readable
+// from the page), and images and the live event stream carry it too.
+// Adding it in the frontend server instead would hand the key's power to
+// any program that calls that server's port.
+function attachApiKeyToAppRequests(): void {
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['*://*/*'] }, (details, callback) => {
+    const headers = details.requestHeaders;
+    let url: URL | null = null;
+    try { url = new URL(details.url); } catch { /* not a URL we know */ }
+    const fromApp = !!url && url.protocol === 'http:'
+      && (url.hostname === 'localhost' || url.hostname === '127.0.0.1')
+      && frontendOrigins().includes(url.origin)
+      && url.pathname.startsWith('/api/');
+    if (fromApp) headers[API_KEY_HEADER] = API_KEY;
+    else delete headers[API_KEY_HEADER];
+    callback({ requestHeaders: headers });
+  });
+}
+
 function sendBackendConfig(proc: ChildProcess): void {
   try {
-    proc.send({ type: 'nodebrain:app-config', origins: frontendOrigins() });
+    proc.send({ type: 'nodebrain:app-config', key: API_KEY, origins: frontendOrigins() });
   } catch (err) {
-    log(`[Backend] couldn't send the frontend's origin: ${String((err as Error)?.message ?? err)}`);
+    log(`[Backend] couldn't hand over the launch key: ${String((err as Error)?.message ?? err)}`);
   }
 }
 let isQuitting = false;
@@ -777,7 +805,8 @@ async function startBackend(): Promise<void> {
   });
 
   // The backend says hello once it's listening on the channel; it gets the
-  // frontend's origins in answer, for its Origin check.
+  // launch key and the frontend's origins in answer. Until then it refuses
+  // every API request, and its health check says it's still starting.
   const started = backendProcess;
   started.on('message', (msg: unknown) => {
     if ((msg as { type?: unknown } | null)?.type === 'nodebrain:hello') sendBackendConfig(started);
@@ -1147,6 +1176,9 @@ function serveStaticFrontend(): Promise<void> {
     }
     log(`Proxy target: ${backendHost}:${backendProxyPort}`);
 
+    // The launch key only ever goes to a backend on this computer.
+    const backendIsLocal = backendHost === 'localhost' || backendHost === '127.0.0.1';
+
     const server = http.createServer((req, res) => {
       // Only requests addressed to this server by its own name: a web page
       // that points its hostname at 127.0.0.1 (DNS rebinding) sends another Host.
@@ -1157,8 +1189,12 @@ function serveStaticFrontend(): Promise<void> {
         return;
       }
       if (req.url?.startsWith('/api')) {
-        // Addressed to the backend by its own name, which its Host check needs.
+        // Forwarded as sent. The app's own page carries the launch key, put on
+        // its requests by Electron (attachApiKeyToAppRequests), so anything
+        // else that calls this port gets no further than it would at the
+        // backend's. A backend elsewhere (Servers page) never gets the key.
         const headers: http.OutgoingHttpHeaders = { ...req.headers, host: `${backendHost}:${backendProxyPort}` };
+        if (!backendIsLocal) delete headers[API_KEY_HEADER];
         const proxyReq = http.request(
           {
             hostname: backendHost,
@@ -1601,7 +1637,7 @@ ipcMain.handle('get-app-version', () => app.getVersion());
     try {
       const res = await fetch(`http://localhost:${BACKEND_PORT}/api/credentials`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', [API_KEY_HEADER]: API_KEY },
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
@@ -1693,7 +1729,7 @@ ipcMain.handle('get-app-version', () => app.getVersion());
     try {
       await fetch(`http://localhost:${BACKEND_PORT}/api/ai-mode`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', [API_KEY_HEADER]: API_KEY },
         body: JSON.stringify({ mode }),
       });
     } catch (err) {
@@ -1904,6 +1940,7 @@ app.whenReady().then(async () => {
   log('IPC handlers registered');
   await serveStaticFrontend();
   log('Frontend server ready');
+  attachApiKeyToAppRequests();
   await startBackend();
   log('Backend started');
   startEngineAtLaunch().catch((err) => log(`Local AI engine: unexpected error: ${err}`));

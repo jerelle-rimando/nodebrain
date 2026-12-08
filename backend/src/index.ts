@@ -32,7 +32,7 @@ import { workflowsRouter } from './routes/workflows';
 import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
 import { listenForPickedFiles } from './replay/pickedFiles';
-import { hostGuard, originGuard, isAllowedOrigin, listenForAppConfig, loopbackBindHost, setPort } from './security/apiGuard';
+import { hostGuard, originGuard, keyGuard, isAllowedOrigin, isConfigured, listenForAppConfig, loopbackBindHost, setPort } from './security/apiGuard';
 import { registerTelemetrySubscribers } from './telemetry/subscribers';
 import { emitUsageSnapshot } from './telemetry/usageSnapshot';
 
@@ -92,7 +92,7 @@ function startAiBackgroundWork(): void {
 const app = express();
 
 // Only NodeBrain's own app may use the API (security/apiGuard.ts): the right
-// Host, and no page or the app's own page.
+// Host, no page or the app's own page, and the launch key.
 app.use(hostGuard);
 app.use(originGuard);
 app.use(cors({
@@ -101,9 +101,17 @@ app.use(cors({
   },
   credentials: true,
 }));
+app.use(keyGuard);
 app.use(express.json());
 
+// Not ready until the app has handed over the launch key (packaged builds):
+// Electron waits for this before showing the app, so the page never meets a
+// backend that would refuse it.
 app.get('/api/health', (_req, res) => {
+  if (!isConfigured()) {
+    res.status(503).json({ success: false, data: { status: 'starting' } });
+    return;
+  }
   res.json({ success: true, data: { status: 'ok', timestamp: new Date().toISOString() } });
 });
 
@@ -217,7 +225,7 @@ async function main() {
     // it opened when it started this process (replay/pickedFiles.ts). There
     // is no HTTP way in for a path.
     if (!listenForPickedFiles()) console.log('ℹ️  No app channel: choosing files for a run needs the NodeBrain app');
-    // The app's own origin, on the same channel.
+    // The launch key and the app's own origin, on the same channel.
     listenForAppConfig();
 
     // /api/health has no DB/scheduler/vault dependency beyond what's already
