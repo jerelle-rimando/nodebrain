@@ -16,7 +16,7 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - If NodeBrain can't attach the file on a page, the run stops at that step and you can choose **I'll do this step myself**.
 - One file per step for now. When a site's upload box takes several files, NodeBrain attaches the one you choose. Files you drag onto a page while recording aren't recorded yet: click the upload area and choose the file instead.
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-01)
 
 ### Use NodeBrain without AI
 
