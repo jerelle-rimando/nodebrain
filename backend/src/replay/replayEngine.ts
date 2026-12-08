@@ -501,7 +501,9 @@ class Replay {
   // The error messages showing before the last step acted, and what it did,
   // for a message that shows up only after that step was recorded as done
   // (checked before the next step acts, and at the end of the run).
-  private errorWatch?: { pageAlias: string; before: PageError[]; did: string };
+  // fileWords: the step attached a file, so a file's error wording counts
+  // (pageErrors.ts FILE_WORDS) in the checks that follow it.
+  private errorWatch?: { pageAlias: string; before: PageError[]; did: string; fileWords: boolean };
 
   constructor(
     private run: WorkflowRun, private workflow: Workflow, private site: SiteAgent,
@@ -692,7 +694,7 @@ class Replay {
     const watch = this.errorWatch;
     const watched = watch && this.pages.get(watch.pageAlias);
     if (watch && watched && !watched.isClosed() && !this.closedOrStopped()) {
-      const appeared = await lastingNewErrors(watched, watch.before, this.signal);
+      const appeared = await lastingNewErrors(watched, watch.before, this.signal, { fileWords: watch.fileWords });
       if (appeared.length && !this.closedOrStopped()) {
         console.log(`[replay] ${this.run.id} ${lastStep.stepKey}: the page showed an error message after the last step`);
         const error = `The site didn't accept the last step. After NodeBrain ${watch.did}, the page ${describeErrors(appeared)}.`;
@@ -1054,7 +1056,7 @@ class Replay {
     const optionSource = pick?.kind === 'option'
       ? await found.locator.evaluate((el: any) => String(el.outerHTML ?? ''), undefined, { timeout: 500 }).catch(() => '')
       : '';
-    const errorsBefore = await readPageErrors(page);
+    const errorsBefore = await readPageErrors(page, { fileWords: step.action === 'upload' });
     this.expectDialog = step.signals.some((s) => s.name === 'dialog');
     this.clickedFrom = step.action === 'click' && !navigates
       ? { stepKey: step.stepKey, state: await expandState(found.locator) } : undefined;
@@ -1118,13 +1120,14 @@ class Replay {
   // Returns the stop message when a new error message appeared (and stayed;
   // see pageErrors.ts), else remembers what was showing for lateErrors.
   private async errorsAfter(page: Page, step: WorkflowStep, before: PageError[], did: string): Promise<string | undefined> {
-    const appeared = await lastingNewErrors(page, before, this.signal);
+    const fileWords = step.action === 'upload';
+    const appeared = await lastingNewErrors(page, before, this.signal, { fileWords });
     if (appeared.length) {
       console.log(`[replay] ${this.run.id} ${step.stepKey}: the page showed an error message after the step`);
       this.errorWatch = undefined;
       return `After NodeBrain ${did}, the page ${describeErrors(appeared)}. The run stopped here rather than carry on past it.`;
     }
-    this.errorWatch = { pageAlias: step.pageAlias, before, did };
+    this.errorWatch = { pageAlias: step.pageAlias, before, did, fileWords };
     return undefined;
   }
 
@@ -1217,7 +1220,7 @@ class Replay {
   private async lateErrors(page: Page, step: WorkflowStep): Promise<string | undefined> {
     const watch = this.errorWatch;
     if (!watch || watch.pageAlias !== step.pageAlias) return undefined;
-    const appeared = await lastingNewErrors(page, watch.before, this.signal);
+    const appeared = await lastingNewErrors(page, watch.before, this.signal, { fileWords: watch.fileWords });
     if (!appeared.length) return undefined;
     console.log(`[replay] ${this.run.id} ${step.stepKey}: the page showed an error message after the previous step`);
     this.errorWatch = undefined;

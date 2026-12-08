@@ -19,13 +19,24 @@ import type { Page } from 'playwright-core';
 //   3. short text in an element whose class or id says error/invalid/danger
 //      (no inputs inside it: a "has-error" wrapper around a field is not the
 //      message itself).
+// After a step that attached a file, error wording also includes what sites
+// say about a file they turn down ("This file type isn't accepted", "not
+// supported", "too large"): a file box is usually hidden, so its
+// aria-invalid isn't seen, only the message. After any other step those
+// words don't count, so a page that says "exceeds your plan limit" doesn't
+// stop a run (checked 2026-12-08 on a test page reached by Next).
 // Messages inside shadow roots and native browser validation bubbles aren't
 // seen.
 //
 // A string, not a function: the dev server (tsx/esbuild) wraps named inner
 // functions in a __name() helper that doesn't exist in the page.
-const PAGE_ERRORS_FN = `() => {
+const PAGE_ERRORS_FN = `(fileWords) => {
   const WORDS = /required|invalid|not valid|valid\\b|must\\b|please (enter|select|choose|provide|fill|check|correct)|can(no|')t be|too (short|long|low|high|many|few)|incorrect|does(n't| not) match|not allowed|not accepted|at least|at most|error|wrong|missing|unavailable/i;
+  // What sites say about a file they turn down. Counted only when the step
+  // just attached a file: elsewhere a page can say "This browser is not
+  // supported" or "exceeds your plan limit" without anything being wrong.
+  const FILE_WORDS = /is(n't| not) (accepted|allowed|supported)|not supported|too (large|big)|exceeds?\\b/i;
+  const reads = (t) => WORDS.test(t) || (fileWords === true && FILE_WORDS.test(t));
   const ERRORISH = /(^|[^a-z])(error|errors|invalid|danger|err)([^a-z]|$)/i;
   const out = [];
   const seen = new Set();
@@ -58,14 +69,14 @@ const PAGE_ERRORS_FN = `() => {
       if (!m || !visible(m)) continue;
       const t = textOf(m);
       if (!t || t.length > 200) continue;
-      if (strong.includes(id) || classy(m) || WORDS.test(t)) { add(t, labelOf(f)); said = true; }
+      if (strong.includes(id) || classy(m) || reads(t)) { add(t, labelOf(f)); said = true; }
     }
     if (!said) add('', labelOf(f) || 'a field');
   }
   for (const n of document.querySelectorAll('[role=alert], [aria-live=assertive]')) {
     if (!visible(n)) continue;
     const t = textOf(n);
-    if (t && t.length <= 200 && WORDS.test(t)) add(t, '');
+    if (t && t.length <= 200 && reads(t)) add(t, '');
   }
   for (const n of document.querySelectorAll('[class*=error i], [class*=invalid i], [class*=danger i], [id*=error i]')) {
     if (!classy(n) || !visible(n)) continue;
@@ -78,13 +89,17 @@ const PAGE_ERRORS_FN = `() => {
 
 export interface PageError { text: string; field: string }
 
-const readErrors = new Function(`return ${PAGE_ERRORS_FN}`)() as () => PageError[];
+const readErrors = new Function(`return ${PAGE_ERRORS_FN}`)() as (fileWords: boolean) => PageError[];
+
+// fileWords: the step attaches a file (see FILE_WORDS). Read before and after
+// a step with the same setting, so only messages the step brought count.
+export interface ReadOptions { fileWords?: boolean }
 
 // The error messages showing now; empty when the page can't be read (it's
 // navigating, or gone).
-export async function readPageErrors(page: Page): Promise<PageError[]> {
+export async function readPageErrors(page: Page, opts: ReadOptions = {}): Promise<PageError[]> {
   if (page.isClosed()) return [];
-  return page.evaluate(readErrors).catch(() => []);
+  return page.evaluate(readErrors, opts.fileWords === true).catch(() => []);
 }
 
 const keyOf = (e: PageError) => `${e.text}|${e.text ? '' : e.field}`;
@@ -101,12 +116,12 @@ export function newErrors(before: PageError[], now: PageError[]): PageError[] {
 // is still there after STAY_MS.
 export const STAY_MS = 1_500;
 
-export async function lastingNewErrors(page: Page, before: PageError[], signal?: AbortSignal): Promise<PageError[]> {
-  let fresh = newErrors(before, await readPageErrors(page));
+export async function lastingNewErrors(page: Page, before: PageError[], signal?: AbortSignal, opts: ReadOptions = {}): Promise<PageError[]> {
+  let fresh = newErrors(before, await readPageErrors(page, opts));
   const deadline = Date.now() + STAY_MS;
   while (fresh.length && Date.now() < deadline && !signal?.aborted) {
     await new Promise((r) => setTimeout(r, 250));
-    fresh = newErrors(before, await readPageErrors(page));
+    fresh = newErrors(before, await readPageErrors(page, opts));
   }
   return fresh;
 }
