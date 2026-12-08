@@ -31,6 +31,7 @@ import { workflowRunsRouter } from './routes/workflowRuns';
 import { workflowsRouter } from './routes/workflows';
 import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
+import { listenForPickedFiles } from './replay/pickedFiles';
 import { registerTelemetrySubscribers } from './telemetry/subscribers';
 import { emitUsageSnapshot } from './telemetry/usageSnapshot';
 
@@ -208,6 +209,11 @@ async function main() {
     // already captured it into module-level constants at import time.
     initVaultKey();
     delete process.env.NODEBRAIN_DATA_DIR;
+
+    // Files picked in the app arrive from Electron main on the IPC channel
+    // it opened when it started this process (replay/pickedFiles.ts). There
+    // is no HTTP way in for a path.
+    if (!listenForPickedFiles()) console.log('ℹ️  No app channel: choosing files for a run needs the NodeBrain app');
 
     // /api/health has no DB/scheduler/vault dependency beyond what's already
     // done above, so open the port here — before await initDb() — instead of

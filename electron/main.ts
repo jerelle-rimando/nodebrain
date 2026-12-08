@@ -11,6 +11,7 @@ import { autoUpdater } from 'electron-updater';
 import extractZip from 'extract-zip';
 import { startTelemetrySender, TelemetrySender, TELEMETRY_CONFIG_FILE_NAME } from './telemetrySender';
 import { resolveVaultSecret, CREDENTIAL_MANAGER_HELP, KeytarLike, ProbeResult } from './vaultKey';
+import { filtersForAccept } from './uploadFilters';
 
 interface TelemetryConsentState {
   installId: string;
@@ -740,6 +741,11 @@ async function startBackend(): Promise<void> {
       ...(hasBundledNpm && { NODEBRAIN_NPX_CLI: npxCli, NODEBRAIN_NODE_SHIM_DIR: nodeShimDir }),
     },
     shell: false,
+    // stdin/stdout/stderr as before, plus Node's private IPC channel. Files
+    // the person picks for a run reach the backend only over this channel
+    // (see pick-upload-file): no other program can send on it, unlike an
+    // HTTP endpoint on localhost.
+    stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
     // On Windows this sets CREATE_NEW_PROCESS_GROUP, giving the backend its own
     // console/process group instead of implicitly sharing whatever console this
     // (GUI, normally console-less) Electron process is attached to. A console
@@ -1474,7 +1480,52 @@ function registerIpcHandlers(): void {
     return result.canceled ? null : result.filePaths[0];
   });
 
-  ipcMain.handle('get-app-version', () => app.getVersion());
+  // The run form's "Choose file" for a step that attaches a file. The path
+// the person picks never goes to the page: it goes to the backend over the
+// private IPC channel set up when this process started it, and the page
+// gets back only a single-use token and the file's name. The run is started
+// with the token (backend/src/replay/pickedFiles.ts).
+const PICK_FILE_WAIT_MS = 10_000;
+
+function registerPickedFile(filePath: string): Promise<{ token: string; name: string } | { error: string }> {
+  const proc = backendProcess;
+  const unavailable = { error: "NodeBrain's background service isn't answering, so the file can't be used. Restart NodeBrain and try again." };
+  if (!proc || !proc.connected || typeof proc.send !== 'function') return Promise.resolve(unavailable);
+  const id = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const done = (value: { token: string; name: string } | { error: string }) => {
+      clearTimeout(timer);
+      proc.off('message', onMessage);
+      resolve(value);
+    };
+    const onMessage = (msg: unknown) => {
+      const m = msg as { type?: string; id?: string; ok?: boolean; token?: unknown; name?: unknown; error?: unknown } | null;
+      if (!m || m.type !== 'nodebrain:pick-file:result' || m.id !== id) return;
+      if (m.ok && typeof m.token === 'string' && typeof m.name === 'string') done({ token: m.token, name: m.name });
+      else done({ error: typeof m.error === 'string' ? m.error : "That file can't be used. Choose another one." });
+    };
+    const timer = setTimeout(() => done(unavailable), PICK_FILE_WAIT_MS);
+    proc.on('message', onMessage);
+    try {
+      proc.send({ type: 'nodebrain:pick-file', id, path: filePath });
+    } catch {
+      done(unavailable);
+    }
+  });
+}
+
+ipcMain.handle('pick-upload-file', async (_event: Electron.IpcMainInvokeEvent, accept: unknown) => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose the file to attach',
+    properties: ['openFile'],
+    // Advisory: what the page's file box says it takes. The site decides.
+    filters: filtersForAccept(typeof accept === 'string' ? accept.slice(0, 1000) : undefined),
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+  return registerPickedFile(result.filePaths[0]);
+});
+
+ipcMain.handle('get-app-version', () => app.getVersion());
 
   // Renderer-side global error hooks (window.onerror, unhandledrejection, and
   // the React error boundary) forward here so their details land in

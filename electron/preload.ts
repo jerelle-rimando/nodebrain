@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   isFirstRun: () => ipcRenderer.invoke('is-first-run'),
   completeSetup: () => ipcRenderer.invoke('complete-setup'),
   selectFolder: () => ipcRenderer.invoke('select-folder'),
+  // Returns { token, name }, { canceled: true } or { error }. Never a path.
+  pickUploadFile: (accept?: string) => ipcRenderer.invoke('pick-upload-file', accept),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   logRendererError: (payload: { kind: string; message: string; stack?: string; source?: string }) =>
     ipcRenderer.invoke('log-renderer-error', payload),
