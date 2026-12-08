@@ -32,7 +32,7 @@ import { workflowsRouter } from './routes/workflows';
 import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
 import { listenForPickedFiles } from './replay/pickedFiles';
-import { hostGuard, setPort } from './security/apiGuard';
+import { hostGuard, originGuard, isAllowedOrigin, listenForAppConfig, setPort } from './security/apiGuard';
 import { registerTelemetrySubscribers } from './telemetry/subscribers';
 import { emitUsageSnapshot } from './telemetry/usageSnapshot';
 
@@ -90,15 +90,13 @@ function startAiBackgroundWork(): void {
 }
 const app = express();
 
-// Requests must be addressed to this backend by name (security/apiGuard.ts).
+// Only NodeBrain's own app may use the API (security/apiGuard.ts): the right
+// Host, and no page or the app's own page.
 app.use(hostGuard);
+app.use(originGuard);
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
-      callback(null, true);
-    } else {
-      callback(new Error('CORS: origin not allowed'));
-    }
+    callback(null, !origin || isAllowedOrigin(origin));
   },
   credentials: true,
 }));
@@ -218,6 +216,8 @@ async function main() {
     // it opened when it started this process (replay/pickedFiles.ts). There
     // is no HTTP way in for a path.
     if (!listenForPickedFiles()) console.log('ℹ️  No app channel: choosing files for a run needs the NodeBrain app');
+    // The app's own origin, on the same channel.
+    listenForAppConfig();
 
     // /api/health has no DB/scheduler/vault dependency beyond what's already
     // done above, so open the port here — before await initDb() — instead of

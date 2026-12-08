@@ -124,6 +124,21 @@ process.on('unhandledRejection', (reason: unknown) => {
 let tray: Tray | null = null;
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcess | null = null;
+
+// The origins the app's own page is served from, for the backend's Origin
+// check. In dev the page comes from Vite on FRONTEND_PORT.
+function frontendOrigins(): string[] {
+  const ports = new Set([ACTIVE_FRONTEND_PORT, ...(isDev ? [FRONTEND_PORT] : [])]);
+  return [...ports].flatMap((p) => [`http://localhost:${p}`, `http://127.0.0.1:${p}`]);
+}
+
+function sendBackendConfig(proc: ChildProcess): void {
+  try {
+    proc.send({ type: 'nodebrain:app-config', origins: frontendOrigins() });
+  } catch (err) {
+    log(`[Backend] couldn't send the frontend's origin: ${String((err as Error)?.message ?? err)}`);
+  }
+}
 let isQuitting = false;
 let suppressAutoRestart = false;
 
@@ -759,6 +774,13 @@ async function startBackend(): Promise<void> {
     detached: true,
     windowsHide: true,
     cwd,
+  });
+
+  // The backend says hello once it's listening on the channel; it gets the
+  // frontend's origins in answer, for its Origin check.
+  const started = backendProcess;
+  started.on('message', (msg: unknown) => {
+    if ((msg as { type?: unknown } | null)?.type === 'nodebrain:hello') sendBackendConfig(started);
   });
 
   backendProcess.stdout?.on('data', (data: Buffer) => log(`[Backend] ${data.toString().trim()}`));
