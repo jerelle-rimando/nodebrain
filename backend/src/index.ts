@@ -32,7 +32,7 @@ import { workflowsRouter } from './routes/workflows';
 import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
 import { listenForPickedFiles } from './replay/pickedFiles';
-import { hostGuard, originGuard, isAllowedOrigin, listenForAppConfig, setPort } from './security/apiGuard';
+import { hostGuard, originGuard, isAllowedOrigin, listenForAppConfig, loopbackBindHost, setPort } from './security/apiGuard';
 import { registerTelemetrySubscribers } from './telemetry/subscribers';
 import { emitUsageSnapshot } from './telemetry/usageSnapshot';
 
@@ -73,7 +73,8 @@ process.on('unhandledRejection', (reason) => {
 });
 
 const PORT = Number(process.env.PORT) || 3001;
-const BIND_HOST = process.env.NODEBRAIN_BIND_HOST ?? '127.0.0.1';
+// This computer only: a NODEBRAIN_BIND_HOST that isn't loopback is ignored.
+const BIND_HOST = loopbackBindHost(process.env.NODEBRAIN_BIND_HOST);
 setPort(PORT);
 
 // Whether the person uses AI, as Electron knew it when it started this

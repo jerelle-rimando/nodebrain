@@ -83,3 +83,16 @@ export function listenForAppConfig(): boolean {
   try { process.send({ type: HELLO_MESSAGE }); } catch { /* main went away */ }
   return true;
 }
+
+// ── Bind address ────────────────────────────────────────────────────────────
+
+// NODEBRAIN_BIND_HOST may only name this computer. Anything else would put
+// the API on the network; it's ignored with a warning rather than refusing to
+// start, since an app that won't open gives the person no way to tell why.
+export function loopbackBindHost(requested: string | undefined): string {
+  if (requested === undefined || requested.trim() === '') return '127.0.0.1';
+  const h = requested.trim().toLowerCase();
+  if (h === 'localhost' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)) return requested.trim();
+  console.warn(`⚠️  NODEBRAIN_BIND_HOST="${requested}" is not this computer's own address; ignoring it and listening on 127.0.0.1 only.`);
+  return '127.0.0.1';
+}
