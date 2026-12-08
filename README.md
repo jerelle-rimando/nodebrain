@@ -258,6 +258,7 @@ Future versions may support web or hosted environments — see [Security & Archi
 
 ## Known Limitations 🚧
 
+- **Attaching files** — a workflow attaches one file per upload step, even when the site's upload box takes several. Files dragged onto a page while recording aren't recorded: click the upload area and choose the file instead. Some sites open a kind of file picker NodeBrain can't fill in; for those, choose **Attach it myself when the run gets there** on the run form.
 - **Ask about this site can't act** — the Dashboard's chat explains a site's workflows and how its runs went, but it can't run, record or fix a workflow, or use tools. Tool actions run through agents: open one on the NodeGraph and give it the task from its panel or its chat.
 - **Tool calling reliability** — varies by AI provider. OpenAI GPT-4o and Anthropic Claude have the most reliable tool calling. Groq works but may need explicit prompts for complex tool use.
 - **Agent delegation depth** — agents can delegate to sub-agents up to 3 levels deep. Wider delegation (1 parent to many children) is unlimited.

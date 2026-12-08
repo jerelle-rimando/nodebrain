@@ -4,6 +4,18 @@ What changed in each NodeBrain release, newest first. Downloads are on the [Rele
 
 Entries before 0.6.0 are taken from the release notes published with each version on GitHub. Their install instructions and "what's coming" sections are left out.
 
+## Unreleased
+
+### Attaching files
+
+- Workflows can now attach files. When you attach a file while recording, by clicking a **Choose file** button, a link or an upload area, the recording keeps it as a step that attaches a file. Before, that step was recorded wrongly and the run stopped there.
+- The review lists these steps under **Files it attaches**. NodeBrain never keeps the file itself or where it was on your computer, so each run asks for the file again.
+- On the run form, each of these steps has **Choose file**. The picker shows the kinds of file the site's upload box asks for, such as PDF, when the site says. You can also choose **Attach it myself when the run gets there**: the run stops at that step, you attach the file in the browser window and press **Done**, and the run carries on.
+- If a site turns a file down, for example because it isn't a PDF, the run stops at that step and shows the site's message, instead of carrying on.
+- If the file you chose has been moved or deleted before the run starts, NodeBrain tells you and doesn't start the run.
+- If NodeBrain can't attach the file on a page, the run stops at that step and you can choose **I'll do this step myself**.
+- One file per step for now. When a site's upload box takes several files, NodeBrain attaches the one you choose. Files you drag onto a page while recording aren't recorded yet: click the upload area and choose the file instead.
+
 ## 0.6.0 (unreleased)
 
 ### Use NodeBrain without AI

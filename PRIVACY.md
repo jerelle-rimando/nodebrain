@@ -91,6 +91,12 @@ With Ollama, inference runs locally and no prompt data leaves your machine.
 
 Integrations send data to their own services when an agent uses them. For example, a Telegram message goes to Telegram's API, and a GitHub issue goes to GitHub. They use the credentials you provide. Custom MCP servers you add may run on a remote host if you give them an HTTP(S) URL.
 
+## Files you attach in a workflow
+
+When a workflow attaches a file to a page, the file is sent only to the site that workflow runs on, the same way it would be if you attached it yourself in your browser. NodeBrain doesn't read what's in the file, and doesn't send it anywhere else: not to an AI model, not to NodeBrain, and not into its logs.
+
+NodeBrain only attaches a file you picked in its own file picker for that run. It never attaches a file named in a message, a chat or a typed path. It keeps the file's name with the run's details, so you can see which file a run used. Where the file was on your computer is kept in memory only while the run lasts, and is left out of every error message and log line.
+
 ## Other network connections
 
 NodeBrain also makes these connections. They do not include your data:
