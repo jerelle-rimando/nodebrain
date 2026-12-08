@@ -76,6 +76,9 @@ const BY_HAND_TEXT = 'You did this step yourself in the browser.';
 // The run form's "Attach it myself when the run gets there": the run waits
 // at the upload step for the person to attach the file in the browser.
 const ATTACH_YOURSELF_TEXT = 'Attach the file in the browser window, then press Done. NodeBrain carries on from there.';
+// A step that isn't an upload opened Windows' file dialog (it was kept off
+// the screen; see catchFileDialogs).
+const UNEXPECTED_FILE_DIALOG_TEXT = "This step opened a window for choosing a file, which NodeBrain didn't expect here. Fix the step, or attach the file yourself.";
 // How long the file dialog may take to open after its opener is clicked.
 const FILE_CHOOSER_WAIT_MS = 10_000;
 
@@ -604,12 +607,14 @@ class Replay {
     this.pages.set('page', first);
     trackActivity(first);
     this.watchDialogs(first);
+    this.catchFileDialogs(true);
     // Popups get the same names the recorder gave them: page, popup1, popup2…
     context.on('page', (p) => {
       if ([...this.pages.values()].includes(p)) return;
       this.pages.set(`popup${this.pages.size}`, p);
       trackActivity(p);
       this.watchDialogs(p);
+      if (this.catchingFileDialogs) p.on('filechooser', this.onFileDialog);
       // A popup opens as its own window, in front; it joins the run's window
       // in the taskbar unless the person has that one up.
       if (!this.entry.shown) void minimizeWindow(browser, context, p);
@@ -687,6 +692,14 @@ class Replay {
     const lastStep = this.steps[this.steps.length - 1];
     const last = this.pages.get(lastStep.pageAlias);
     if (last && !last.isClosed()) await this.settleAfterLastStep(last);
+    // A file dialog the last step opened, noticed only after it was done.
+    const lastDialog = this.fileDialogStep;
+    if (lastDialog && lastStep.action !== 'upload' && !this.closedOrStopped()) {
+      this.fileDialogStep = undefined;
+      this.record(lastStep, 'failed', Date.now(), { error: UNEXPECTED_FILE_DIALOG_TEXT });
+      this.finish('needs_attention', { error: UNEXPECTED_FILE_DIALOG_TEXT, failedStepKey: lastStep.stepKey });
+      return;
+    }
     // An error message that came up after the last step (a submit the site
     // turned down) means the run didn't get where it was going. Only a new
     // message that stays counts (pageErrors.ts): a last step that changes
@@ -864,6 +877,10 @@ class Replay {
 
   private async runStep(step: WorkflowStep): Promise<StepOutcome> {
     const started = Date.now();
+    // A file dialog the step before opened, noticed only now.
+    const fromBefore = await this.unexpectedFileDialog(step, started, true);
+    if (fromBefore) return fromBefore;
+    this.currentStepKey = step.stepKey;
     // Steps that never reach an element (a page change, a hand-off, a key
     // sent to the page) forget the typeahead box; the rest decide in
     // trackTypeahead.
@@ -951,6 +968,8 @@ class Replay {
       await page.keyboard.press(keyCombo(step)).catch(() => {});
       const appeared = await this.errorsAfter(page, step, errorsBefore, `pressed ${keyCombo(step)}`);
       if (appeared) return this.stop(step, started, 'needs_attention', appeared, true);
+      const opened = await this.unexpectedFileDialog(step, started);
+      if (opened) return opened;
       this.record(step, 'ok', started);
       return { ok: true };
     }
@@ -1111,6 +1130,8 @@ class Replay {
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (appeared) return this.stop(step, started, 'needs_attention', appeared, true);
     }
+    const opened = await this.unexpectedFileDialog(step, started);
+    if (opened) return opened;
     this.record(step, 'ok', started, { resolvedBy: found.resolvedBy });
     return { ok: true };
   }
@@ -1211,6 +1232,8 @@ class Replay {
     const appeared = await this.errorsAfter(page, step, errorsBefore, `picked ${secret ? 'the choice' : `"${chosen}"`} in ${listWhat}`);
     if (this.closedOrStopped()) return this.stopped(step, started);
     if (appeared) return this.stop(step, started, 'needs_attention', appeared, true);
+    const opened = await this.unexpectedFileDialog(step, started);
+    if (opened) return opened;
     this.record(step, 'ok', started);
     return { ok: true };
   }
@@ -1426,6 +1449,10 @@ class Replay {
     this.signal.addEventListener('abort', onEnd);
     browser?.on('disconnected', onEnd);
     if (this.signal.aborted || this.browserGone) ended.abort();
+    // The person may need a file dialog of their own (Attach it myself, a
+    // step done by hand): while caught, none would open for them.
+    const catching = this.catchingFileDialogs;
+    this.catchFileDialogs(false);
     try {
       const done = await requestTakeControl({ runId: this.run.id, title: this.workflow.name, reason }, ended.signal);
       if (this.browserGone) return 'stopped';
@@ -1433,6 +1460,7 @@ class Replay {
     } finally {
       this.signal.removeEventListener('abort', onEnd);
       browser?.off('disconnected', onEnd);
+      if (catching && !this.closedOrStopped()) this.catchFileDialogs(true);
     }
   }
 
@@ -1510,6 +1538,7 @@ class Replay {
     const chosen = new Promise<FileChooser>((r) => { resolveChooser = r; });
     const onChooser = (fc: FileChooser) => resolveChooser(fc);
     page.on('filechooser', onChooser);
+    this.expectingFileDialog = true; // this one is wanted (see onFileDialog)
     try {
       await target.click({ timeout: ACTION_TIMEOUT_MS });
       let timer: NodeJS.Timeout | undefined;
@@ -1525,7 +1554,56 @@ class Replay {
       await fc.setFiles(filePath, { timeout: ACTION_TIMEOUT_MS });
     } finally {
       page.off('filechooser', onChooser);
+      this.expectingFileDialog = false;
     }
+  }
+
+  // ── File dialogs nobody asked for ─────────────────────────────────────────
+  //
+  // A run happens in a minimized window. A click that opens Windows' file
+  // dialog there (a recorded click on an upload area that never got folded
+  // into its upload step, or a site that changed) would leave a dialog
+  // nobody answers. So, for the whole run, file dialogs are caught by
+  // Playwright and never open: one that comes from a step other than an
+  // upload stops the run at that step (unexpectedFileDialog).
+  // Never during a pause or a held repair: the person then needs their own
+  // dialog, and a caught one would never appear for them (pause,
+  // holdForRepair). An upload's own dialog is expected (attachFile).
+
+  private catchingFileDialogs = false;
+  private expectingFileDialog = false;
+  private currentStepKey?: string;
+  private fileDialogStep?: string; // the step during which one was caught
+
+  private onFileDialog = (): void => {
+    if (this.expectingFileDialog) return;
+    this.fileDialogStep ??= this.currentStepKey ?? 'unknown';
+    console.log(`[replay] ${this.run.id} ${this.fileDialogStep}: a file dialog opened and was kept off the screen`);
+  };
+
+  private catchFileDialogs(on: boolean): void {
+    if (on === this.catchingFileDialogs) return;
+    this.catchingFileDialogs = on;
+    for (const p of this.pages.values()) {
+      if (p.isClosed()) continue;
+      if (on) p.on('filechooser', this.onFileDialog);
+      else p.off('filechooser', this.onFileDialog);
+    }
+  }
+
+  // A file dialog caught during this step (or, `late`, during the step before,
+  // noticed only now). An upload step's own dialog doesn't count.
+  private async unexpectedFileDialog(step: WorkflowStep, started: number, late = false): Promise<StepOutcome | undefined> {
+    const at = this.fileDialogStep;
+    if (!at) return undefined;
+    this.fileDialogStep = undefined;
+    const by = late ? this.steps.find((s) => s.stepKey === at) : step;
+    if (!by || by.action === 'upload') return undefined;
+    const error = late
+      ? "The step before this one opened a window for choosing a file, which NodeBrain didn't expect there. Fix that step, or attach the file yourself."
+      : UNEXPECTED_FILE_DIALOG_TEXT;
+    const failed = await this.stop(step, started, 'needs_attention', error, true);
+    return { ...failed, actionFailed: true } as StepOutcome;
   }
 
   private async stop(step: WorkflowStep, started: number, status: WorkflowRunStatus, error: string, screenshot = false,
@@ -1725,6 +1803,9 @@ class Replay {
     replayEvents.emit('run:needs_repair', getRunById(this.run.id));
     console.log(`[replay] ${this.run.id} ${step.stepKey}: holding the window for a repair`);
 
+    // The window is the person's while it's held: their own file dialogs open.
+    const catching = this.catchingFileDialogs;
+    this.catchFileDialogs(false);
     const repaired = await new Promise<{ steps: WorkflowStep[]; how: RepairResume } | null>((resolve) => {
       const end = (fixed: { steps: WorkflowStep[]; how: RepairResume } | null) => {
         if (holds.get(this.run.id) !== hold) return;
@@ -1750,6 +1831,9 @@ class Replay {
       this.signal.addEventListener('abort', onGone);
       browser.on('disconnected', onGone);
     });
+    if (catching && !this.closedOrStopped()) this.catchFileDialogs(true);
+    // Whatever the person did while it was held isn't a step's doing.
+    this.fileDialogStep = undefined;
     if (!repaired) return null;
     updateRunStatus(this.run.id, 'running');
     replayEvents.emit('run:resumed', getRunById(this.run.id));
