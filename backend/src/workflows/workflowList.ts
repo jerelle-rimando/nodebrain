@@ -90,6 +90,9 @@ function pausedText(steps: WorkflowStep[], seen: string[], reason: string): stri
     const short = words.length > 70 ? `${words.slice(0, 67).trimEnd()}…` : words;
     return `Needs you: ${short.charAt(0).toLowerCase()}${short.slice(1)}`;
   }
+  // "Attach it myself when the run gets there", or attaching it by hand
+  // after the run couldn't.
+  if (next?.action === 'upload') return 'Needs you to attach a file in the browser window';
   return 'Needs you to check the page before it carries on';
 }
 

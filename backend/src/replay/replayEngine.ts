@@ -1,11 +1,11 @@
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
-import type { BrowserContext, Locator, Page } from 'playwright-core';
+import type { BrowserContext, FileChooser, Locator, Page } from 'playwright-core';
 import {
   WORKFLOW_VALUE_PLACEHOLDER,
   type SiteAgent, type Workflow, type WorkflowField, type WorkflowRun, type WorkflowRunStep,
-  type WorkflowRunStatus, type WorkflowRunTrigger, type WorkflowStep, type WorkflowStepResolvedBy,
+  type WorkflowRunStatus, type WorkflowRunTrigger, type WorkflowStep, type WorkflowStepResolvedBy, type RunInputValue,
 } from '../../shared-types';
 import { getDataDir } from '../db/database';
 import {
@@ -25,6 +25,8 @@ import { isTypeahead, offers, readBack, sameValue, waitForList, LIST_STILL_MS } 
 import { describeErrors, lastingNewErrors, readPageErrors, type PageError } from './pageErrors';
 import { takeFinalPicture } from './finalPicture';
 import { onAnotherPageFor, pathOf, type PlaceNow } from './pagePath';
+import { checkPickedFile, describeFileProblem } from './uploadFiles';
+import { forgetPickedFile, peekPickedFile, takePickedFile } from './pickedFiles';
 
 // Replays a saved workflow in the person's browser, step by step, with no
 // model in the loop. Each step's element is found by its saved locator, else
@@ -71,6 +73,16 @@ const OPTIONAL_MARKED_TEXT = "You said this doesn't always appear, so NodeBrain 
 // on the page that showed instead (repair.ts saveRepair, the 'alternative' fix).
 const ALTERNATIVE_TEXT = "This page didn't show up this time. You showed NodeBrain what to do on the one that did, so it did that instead.";
 const BY_HAND_TEXT = 'You did this step yourself in the browser.';
+// The run form's "Attach it myself when the run gets there": the run waits
+// at the upload step for the person to attach the file in the browser.
+const ATTACH_YOURSELF_TEXT = 'Attach the file in the browser window, then press Done. NodeBrain carries on from there.';
+// How long the file dialog may take to open after its opener is clicked.
+const FILE_CHOOSER_WAIT_MS = 10_000;
+
+// What a run attaches for a file input: a file the person picked in the
+// app (its path stays in this process, in memory, for this run only), or
+// 'byHand' when they chose to attach it themselves when the run gets there.
+export type RunFile = { path: string; name: string; folder: string } | 'byHand';
 
 // The run-step texts that mean "an optional step wasn't there, so it was
 // left out" (not a sign-in the profile didn't need, not a stop).
@@ -273,7 +285,7 @@ const OPEN_RECORDING_STATES = new Set(['recording', 'browser_closed', 'finishing
 // run:step and run:finished events. `inputs` is keyed by field key and may
 // hold secret values: those stay in memory for this run only.
 export function startRun(
-  workflowId: string, inputs: Record<string, string>, trigger: WorkflowRunTrigger = 'manual',
+  workflowId: string, given: Record<string, RunInputValue>, trigger: WorkflowRunTrigger = 'manual',
 ): WorkflowRun {
   const workflow = getWorkflowById(workflowId);
   if (!workflow) throw new RunStartError("That workflow doesn't exist anymore.");
@@ -283,11 +295,41 @@ export function startRun(
 
   const fields = getFieldsByWorkflow(workflowId);
   const byKey = new Map(fields.map((f) => [f.key, f]));
-  for (const key of Object.keys(inputs)) {
+  for (const key of Object.keys(given)) {
     if (!byKey.has(key)) throw new RunStartError(`This workflow has no input called "${key}".`);
   }
+  // Typed values, and the files each file input attaches. A file is never
+  // a typed path (from the form, the chat or anywhere else): only a token
+  // from the app's file picker, or "the person attaches it themselves".
+  const inputs: Record<string, string> = {};
+  const fileTokens = new Map<string, string>();
+  const byHand = new Set<string>();
   for (const f of fields) {
-    if (f.required && (inputs[f.key] === undefined || inputs[f.key] === '')) {
+    const v = given[f.key];
+    if (f.kind === 'file') {
+      if (v === undefined || v === '') {
+        if (f.required) throw new RunStartError(`Choose a file for "${f.label}", or choose to attach it yourself, before starting.`);
+        continue;
+      }
+      if (typeof v === 'string') {
+        throw new RunStartError(`"${f.label}" needs a file chosen with Choose file on the run form, or "Attach it myself". NodeBrain doesn't take a typed file location.`);
+      }
+      if ('attachMyself' in v && v.attachMyself === true) { byHand.add(f.key); continue; }
+      const token = 'fileToken' in v ? v.fileToken : undefined;
+      const picked = typeof token === 'string' ? peekPickedFile(token) : undefined;
+      if (!token || !picked) throw new RunStartError(`The file chosen for "${f.label}" has to be chosen again. Click Choose file.`);
+      const check = checkPickedFile(picked.path);
+      if (!check.ok) {
+        forgetPickedFile(token);
+        throw new RunStartError(describeFileProblem(check.reason, picked.name, f.label));
+      }
+      fileTokens.set(f.key, token);
+      inputs[f.key] = picked.name; // the run's record keeps the name, never the path
+      continue;
+    }
+    if (v !== undefined && typeof v !== 'string') throw new RunStartError(`"${f.label}" takes typed text, not a file.`);
+    if (v !== undefined) inputs[f.key] = v;
+    if (f.required && (v === undefined || v === '')) {
       throw new RunStartError(`Fill in "${f.label}" before starting.`);
     }
   }
@@ -298,13 +340,22 @@ export function startRun(
     throw new RunStartError(`A recording is open for ${site.siteKey}. Finish it or throw it away first.`);
   }
 
+  // Everything checked: the picked files now belong to this run alone.
+  const files = new Map<string, RunFile>();
+  for (const key of byHand) files.set(key, 'byHand');
+  for (const [key, token] of fileTokens) {
+    const picked = takePickedFile(token);
+    if (!picked) throw new RunStartError(`The file chosen for "${byKey.get(key)!.label}" has to be chosen again. Click Choose file.`);
+    files.set(key, { path: picked.path, name: picked.name, folder: picked.folder });
+  }
+
   const run = createRun(workflowId, trigger, inputs);
   claimSiteBrowser(site.siteKey, run.id);
   const entry: ActiveRun = { runId: run.id, siteKey: site.siteKey, controller: new AbortController() };
   active.set(run.id, entry);
   replayEvents.emit('run:started', run);
 
-  const replay = new Replay(run, workflow, site, fields, { ...inputs }, entry);
+  const replay = new Replay(run, workflow, site, fields, { ...inputs }, entry, files);
   void replay.execute()
     .catch((err) => {
       console.error('[replay] run crashed:', replay.redact(err instanceof Error ? err.message : String(err)));
@@ -455,10 +506,18 @@ class Replay {
   constructor(
     private run: WorkflowRun, private workflow: Workflow, private site: SiteAgent,
     fields: WorkflowField[], private inputs: Record<string, string>, private entry: ActiveRun,
+    private files: Map<string, RunFile> = new Map(),
   ) {
     this.steps = getStepsByVersion(run.versionId);
     this.fieldsById = new Map(fields.map((f) => [f.id, f]));
     for (const f of fields) if (f.secret && inputs[f.key]) this.secrets.push(inputs[f.key]);
+    // Where a picked file sits on the computer is nobody else's business:
+    // its folder is redacted from every error and log line this run writes
+    // (a Playwright error names the full path), leaving the file's name.
+    for (const file of files.values()) {
+      if (file === 'byHand') continue;
+      this.secrets.push(file.folder, file.folder.replace(/\\/g, '/'));
+    }
   }
 
   private get signal(): AbortSignal { return this.entry.controller.signal; }
@@ -484,8 +543,10 @@ class Replay {
       error: details.error ? this.redact(details.error) : undefined,
       failedStepKey: details.failedStepKey,
     });
-    // Secrets are dropped as soon as the run ends.
+    // Secrets are dropped as soon as the run ends, and so are the paths of
+    // the files it was given (their tokens were used up when it started).
     this.inputs = {};
+    this.files = new Map();
     this.login = undefined;
     const finished = getRunById(this.run.id);
     replayEvents.emit('run:finished', finished && { ...finished, browserShown: !!this.entry.shown });
@@ -836,6 +897,27 @@ class Replay {
       return { ok: true };
     }
 
+    if (step.action === 'upload') {
+      const file = this.fileFor(step);
+      if (file === 'byHand') {
+        // The person chose to attach this one themselves. Like a hand-off:
+        // the window comes forward and the run waits for Done. Done by the
+        // person by their own choice, so it isn't a fix (classifySkips).
+        this.errorWatch = undefined;
+        const outcome = await this.pause(step, page, ATTACH_YOURSELF_TEXT);
+        if (outcome !== 'done') return this.endAtPause(step, started, outcome);
+        this.record(step, 'ok', started, { resolvedBy: 'human' });
+        return { ok: true };
+      }
+      if (file) {
+        // Picked before the run started: it may have been moved or deleted since.
+        const check = checkPickedFile(file.path);
+        if (!check.ok) {
+          return this.stop(step, started, 'needs_attention', describeFileProblem(check.reason, file.name, this.fieldLabel(step)));
+        }
+      }
+    }
+
     let resolved: ResolvedValue | { error: string };
     try {
       resolved = this.resolveValue(step);
@@ -904,6 +986,16 @@ class Replay {
         const now = listState(await this.openerState(page, opener), step);
         // Said only about a control that opens a list, or one just clicked.
         if (now !== 'none' || list.reopened) list.openNow = now;
+      }
+    }
+    // A file box that isn't on the page until something is clicked (an
+    // "Add attachment" button that makes it): the click that opened the
+    // dialog when recording is used instead (attachFile catches the dialog).
+    if (!found.found && !found.ambiguous && step.action === 'upload') {
+      const opener = await this.uploadOpener(page, step);
+      if (opener) {
+        console.log(`[replay] ${this.run.id} ${step.stepKey}: no file box on the page; using what opened the file dialog when recording`);
+        found = { found: true, locator: opener, resolvedBy: 'fallback', how: 'what opened the file dialog' };
       }
     }
     // Not there this time, and the person said it doesn't always appear.
@@ -1282,12 +1374,14 @@ class Replay {
         await el.selectOption(byLabel ? wanted.map((label) => ({ label: label.trim() })) : wanted, { timeout });
         return undefined;
       }
-      case 'upload':
-        if (step.valueTarget === 'file' && value) {
-          await el.setInputFiles(value, { timeout });
+      case 'upload': {
+        const file = this.fileFor(step);
+        if (step.valueTarget === 'file' && file && file !== 'byHand') {
+          await this.attachFile(page, el, step, file.path);
           return undefined;
         }
         return "This step attaches a file, and NodeBrain can't choose files on its own yet.";
+      }
       default:
         return `NodeBrain doesn't know how to replay a "${step.action}" step yet.`;
     }
@@ -1364,6 +1458,73 @@ class Replay {
   // through redact(), and isn't kept at all once a saved sign-in went in:
   // redact() only knows the password, and the sign-in name or a value the
   // page reformatted could still be in it.
+  // ── Attaching files ───────────────────────────────────────────────────────
+
+  private fileFor(step: WorkflowStep): RunFile | undefined {
+    const field = step.fieldId ? this.fieldsById.get(step.fieldId) : undefined;
+    return field ? this.files.get(field.key) : undefined;
+  }
+
+  private fieldLabel(step: WorkflowStep): string {
+    return (step.fieldId ? this.fieldsById.get(step.fieldId)?.label : undefined) ?? 'Attachment';
+  }
+
+  // What opened the file dialog when this was recorded (recordingSession.ts
+  // absorbUploadOpeners), when it's on the page exactly once.
+  private async uploadOpener(page: Page, step: WorkflowStep): Promise<Locator | undefined> {
+    const opener = step.args.opener as { locator?: unknown } | undefined;
+    if (!opener || typeof opener.locator !== 'string' || !opener.locator) return undefined;
+    const loc = page.locator(opener.locator);
+    return (await loc.count().catch(() => 0)) === 1 ? loc : undefined;
+  }
+
+  // Puts the picked file in the page's file box. One file, even when the box
+  // takes several.
+  //   1. Straight into the recorded file box, hidden or not (drop areas
+  //      usually hide one). No dialog opens.
+  //   2. Failing that (it isn't a file box now, or it only appears once
+  //      something is clicked): the click that opened the dialog when
+  //      recording, else the element itself, with the dialog caught and
+  //      given the file.
+  // The dialog is caught only for that one click. While Playwright listens
+  // for it, the browser opens no file dialog at all, so a listener left on
+  // would also swallow the one the person opens in a later "attach it
+  // yourself" pause.
+  // Both failing throws, which runStep counts as an action failure: the run
+  // is held, and the person can attach the file themselves.
+  private async attachFile(page: Page, el: Locator, step: WorkflowStep, filePath: string): Promise<void> {
+    let direct: unknown;
+    try {
+      await el.setInputFiles(filePath, { timeout: ACTION_TIMEOUT_MS });
+      return;
+    } catch (err) {
+      if (this.closedOrStopped()) throw err;
+      direct = err;
+    }
+    const target = (await this.uploadOpener(page, step)) ?? el;
+    console.log(`[replay] ${this.run.id} ${step.stepKey}: the file box didn't take the file directly; opening the file dialog instead`);
+    let resolveChooser!: (fc: FileChooser) => void;
+    const chosen = new Promise<FileChooser>((r) => { resolveChooser = r; });
+    const onChooser = (fc: FileChooser) => resolveChooser(fc);
+    page.on('filechooser', onChooser);
+    try {
+      await target.click({ timeout: ACTION_TIMEOUT_MS });
+      let timer: NodeJS.Timeout | undefined;
+      const fc = await Promise.race([
+        chosen,
+        new Promise<null>((r) => { timer = setTimeout(() => r(null), FILE_CHOOSER_WAIT_MS); }),
+      ]);
+      clearTimeout(timer);
+      if (!fc) {
+        const first = direct instanceof Error ? direct.message : String(direct);
+        throw new Error(`No file dialog opened after clicking it. Putting the file in directly failed too: ${first}`);
+      }
+      await fc.setFiles(filePath, { timeout: ACTION_TIMEOUT_MS });
+    } finally {
+      page.off('filechooser', onChooser);
+    }
+  }
+
   private async stop(step: WorkflowStep, started: number, status: WorkflowRunStatus, error: string, screenshot = false,
                      raw?: string): Promise<StepOutcome> {
     let screenshotPath: string | undefined;

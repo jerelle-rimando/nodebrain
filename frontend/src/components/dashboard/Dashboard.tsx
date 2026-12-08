@@ -219,6 +219,8 @@ async function runNow(workflowId: string): Promise<{ runId?: string; error?: str
     return {};
   }
   if (!form.lastRun && form.fields.length > 0) return {};
+  // A file is chosen afresh for every run, so the form always asks.
+  if (form.fields.some((f) => f.kind === 'file')) return {};
   const values: Record<string, string> = {};
   for (const f of form.fields) {
     const v = f.secret ? '' : (f.previousValue ?? '');

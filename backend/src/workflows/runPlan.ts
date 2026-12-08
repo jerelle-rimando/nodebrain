@@ -7,6 +7,7 @@ import {
   getWorkflowById, getSiteAgentById, getFieldsByWorkflow, getCurrentSteps, getRunsByWorkflow,
 } from '../db/workflowRepository';
 import { signInBlocks } from '../replay/replayEngine';
+import { uploadLabel } from '../recorder/recordingSession';
 
 // The run form's view of a workflow: its inputs and its steps in plain
 // words, grouped into phases. Everything comes from the saved steps; no
@@ -27,11 +28,15 @@ export function buildRunForm(workflowId: string): RunForm | null {
   const runs = getRunsByWorkflow(workflowId, 1);
   const last = runs[0];
 
+  const files = fileFieldFacts(workflowId);
   const formFields: RunFormField[] = fields.map((f) => ({
     key: f.key, label: f.label, kind: f.kind, secret: f.secret, required: f.required,
-    // Secret values are never stored with a run, and the recorded one stays encrypted.
-    previousValue: f.secret ? undefined : (last ? last.inputs[f.key] : undefined) ?? f.recordedValue,
+    // Secret values are never stored with a run, and the recorded one stays
+    // encrypted. A file is chosen afresh for every run: what's stored is
+    // only its name, which can't be attached again.
+    previousValue: f.secret || f.kind === 'file' ? undefined : (last ? last.inputs[f.key] : undefined) ?? f.recordedValue,
     ...(f.choices && !f.secret ? { choices: f.choices } : {}),
+    ...(files.get(f.id) ?? {}),
   }));
 
   return {
@@ -40,6 +45,20 @@ export function buildRunForm(workflowId: string): RunForm | null {
     fields: formFields,
     phases: buildPhases(getCurrentSteps(workflowId), fields),
   };
+}
+
+// A file input's accept and multiple, from the upload step that uses it in
+// the current version (as the page had them when recorded).
+export function fileFieldFacts(workflowId: string): Map<string, { accept?: string; multiple?: boolean }> {
+  const out = new Map<string, { accept?: string; multiple?: boolean }>();
+  for (const s of getCurrentSteps(workflowId)) {
+    if (s.action !== 'upload' || !s.fieldId || out.has(s.fieldId)) continue;
+    out.set(s.fieldId, {
+      ...(s.fingerprint.accept ? { accept: s.fingerprint.accept } : {}),
+      ...(s.fingerprint.multiple ? { multiple: true } : {}),
+    });
+  }
+  return out;
 }
 
 export function buildPhases(steps: WorkflowStep[], fields: WorkflowField[]): PlanPhase[] {
@@ -203,9 +222,13 @@ function planStep(step: WorkflowStep, all: WorkflowStep[], fieldsById: Map<strin
     case 'hover':
       segments = [t(`Point at ${target(step)}`)];
       break;
-    case 'upload':
-      segments = [t('Attach a file')];
+    case 'upload': {
+      const label = uploadLabel(fp, step.args.opener);
+      segments = field
+        ? [t('Attach '), value(), t(label === field.label ? '' : ` to "${label}"`)]
+        : [t('Attach a file')];
       break;
+    }
     case 'handoff': {
       const reason = typeof step.args.reason === 'string' && step.args.reason.trim() ? step.args.reason.trim() : 'You do this step yourself in the browser';
       segments = [t(reason)];

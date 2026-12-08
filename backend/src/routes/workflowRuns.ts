@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { getWorkflowById, getRunsByWorkflow, getFieldsByWorkflow, getRunById, getSiteAgentById } from '../db/workflowRepository';
+import { fileFieldFacts } from '../workflows/runPlan';
 import { startRun, cancelRun, getRunDetail, isRunActive, markRunBrowserShown, RunStartError } from '../replay/replayEngine';
 import { resolveTakeControl, listTakeControlRequests } from '../browser/takeControl';
 import { raiseSiteWindow } from '../browser/raiseWindow';
@@ -14,8 +15,17 @@ import {
 // run:finished, and a pause for the person as browser:take_control_needed.
 export const workflowRunsRouter = Router();
 
+// A file input's value is never a path: a token from the app's file picker
+// (Electron main registered the path on the backend's private channel), or
+// "the person attaches it". A plain string for a file input is refused by
+// startRun, whoever sends it (the form, the chat, anything local).
+const fileChoice = z.union([
+  z.object({ fileToken: z.string().min(1).max(200) }).strict(),
+  z.object({ attachMyself: z.literal(true) }).strict(),
+]);
+
 const startSchema = z.object({
-  inputs: z.record(z.string(), z.string().max(10_000)).default({}),
+  inputs: z.record(z.string(), z.union([z.string().max(10_000), fileChoice])).default({}),
   trigger: z.enum(['manual', 'chat', 'schedule']).default('manual'),
 });
 
@@ -25,10 +35,12 @@ workflowRunsRouter.get('/workflows/:id/inputs', (req: Request, res: Response) =>
     res.status(404).json({ success: false, error: "That workflow doesn't exist anymore." });
     return;
   }
+  const files = fileFieldFacts(req.params.id);
   const fields = getFieldsByWorkflow(req.params.id).map((f) => ({
     key: f.key, label: f.label, kind: f.kind, secret: f.secret, required: f.required,
-    recordedValue: f.secret ? undefined : f.recordedValue,
+    recordedValue: f.secret || f.kind === 'file' ? undefined : f.recordedValue,
     ...(f.choices && !f.secret ? { choices: f.choices } : {}),
+    ...(files.get(f.id) ?? {}),
   }));
   res.json({ success: true, data: fields });
 });

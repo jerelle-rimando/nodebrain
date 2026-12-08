@@ -85,7 +85,7 @@ export const api = {
   deleteWorkflow: (workflowId: string) =>
     request<{ id: string }>(`/workflows/${workflowId}`, { method: 'DELETE' }),
   getRunForm: (workflowId: string) => request<import('@shared/types').RunForm>(`/workflows/${workflowId}/run-form`),
-  startWorkflowRun: (workflowId: string, inputs: Record<string, string>) =>
+  startWorkflowRun: (workflowId: string, inputs: Record<string, import('@shared/types').RunInputValue>) =>
     request<import('@shared/types').WorkflowRun>(`/workflows/${workflowId}/runs`, {
       method: 'POST',
       body: JSON.stringify({ inputs }),

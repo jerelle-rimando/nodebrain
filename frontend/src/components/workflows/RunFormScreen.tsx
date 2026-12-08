@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, ClipboardPaste, Lock, PauseCircle, Play } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, ClipboardPaste, FileText, Lock, Paperclip, PauseCircle, Play } from 'lucide-react';
 import { useBackLabel } from '../../utils/aiSetup';
-import type { PlanPhase, PlanStep, RunForm, RunFormField } from '@shared/types';
+import type { PlanPhase, PlanStep, RunForm, RunFormField, RunInputValue } from '@shared/types';
 import { api } from '../../utils/api';
 import { fillFromRow, STATUS_TONE, STATUS_WORDS, timeAgo, type PastedRow } from './runFormUtils';
 
@@ -51,31 +51,51 @@ function Loaded({ form, initialError, onBack, onStarted }: {
   onBack: () => void;
   onStarted: (runId: string) => void;
 }) {
-  // Previous run's values; secret boxes always start empty.
+  // Previous run's values; secret boxes always start empty. File boxes
+  // always start empty too: a file is chosen for each run.
   const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(form.fields.map((f) => [f.key, f.secret ? '' : (f.previousValue ?? '')])));
+    Object.fromEntries(form.fields.map((f) => [f.key, f.secret || f.kind === 'file' ? '' : (f.previousValue ?? '')])));
+  const [files, setFiles] = useState<Record<string, FileChoice>>({});
   const [focused, setFocused] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [starting, setStarting] = useState(false);
-  const inputs = useRef<Record<string, HTMLInputElement | null>>({});
+  const inputs = useRef<Record<string, HTMLInputElement | HTMLButtonElement | null>>({});
+  const typedFields = form.fields.filter((f) => f.kind !== 'file');
 
   const setValue = (key: string, v: string) => {
     setValues((s) => ({ ...s, [key]: v }));
     setError(null);
   };
+  const setFile = (key: string, choice: FileChoice | null) => {
+    setFiles((s) => {
+      const next = { ...s };
+      if (choice) next[key] = choice; else delete next[key];
+      return next;
+    });
+    // Shown where the file lands in "What it will do".
+    setValues((s) => ({ ...s, [key]: !choice ? '' : 'attachMyself' in choice ? ATTACH_MYSELF_MARK : choice.name }));
+    setError(null);
+  };
 
   async function run() {
     if (starting) return;
-    const missing = form.fields.find((f) => f.required && !values[f.key]?.trim());
+    const missing = form.fields.find((f) => f.required && (f.kind === 'file' ? !files[f.key] : !values[f.key]?.trim()));
     if (missing) {
-      setError(`Fill in "${missing.label}" before running.`);
+      setError(missing.kind === 'file'
+        ? `Choose a file for "${missing.label}", or choose to attach it yourself, before running.`
+        : `Fill in "${missing.label}" before running.`);
       inputs.current[missing.key]?.focus();
       return;
     }
     setStarting(true);
     setError(null);
     try {
-      const body = Object.fromEntries(form.fields.map((f) => [f.key, values[f.key] ?? '']));
+      const body: Record<string, RunInputValue> = {};
+      for (const f of form.fields) {
+        if (f.kind !== 'file') { body[f.key] = values[f.key] ?? ''; continue; }
+        const choice = files[f.key];
+        if (choice) body[f.key] = 'attachMyself' in choice ? { attachMyself: true } : { fileToken: choice.token };
+      }
       const started = await api.startWorkflowRun(form.workflow.id, body);
       onStarted(started.id);
     } catch (err) {
@@ -111,7 +131,17 @@ function Loaded({ form, initialError, onBack, onStarted }: {
             </div>
           ) : (
             <div className="space-y-3">
-              {form.fields.map((f) => (
+              {form.fields.map((f) => (f.kind === 'file' ? (
+                <FileRow
+                  key={f.key}
+                  field={f}
+                  choice={files[f.key]}
+                  onChoose={(choice) => setFile(f.key, choice)}
+                  onFocus={() => setFocused(f.key)}
+                  onBlur={() => setFocused((k) => (k === f.key ? null : k))}
+                  buttonRef={(el) => { inputs.current[f.key] = el; }}
+                />
+              ) : (
                 <FieldRow
                   key={f.key}
                   field={f}
@@ -121,7 +151,7 @@ function Loaded({ form, initialError, onBack, onStarted }: {
                   onBlur={() => setFocused((k) => (k === f.key ? null : k))}
                   inputRef={(el) => { inputs.current[f.key] = el; }}
                 />
-              ))}
+              )))}
             </div>
           )}
 
@@ -137,12 +167,13 @@ function Loaded({ form, initialError, onBack, onStarted }: {
             {starting ? 'Starting…' : 'Run'}
           </button>
 
-          {form.fields.length > 0 && (
+          {/* A pasted row fills the typed boxes; a file is never a cell. */}
+          {typedFields.length > 0 && (
             <PasteRow
-              labels={form.fields.map((f) => f.label)}
+              labels={typedFields.map((f) => f.label)}
               onFill={(cells) => setValues((s) => {
                 const next = { ...s };
-                cells.forEach((v, i) => { next[form.fields[i].key] = v; });
+                cells.forEach((v, i) => { next[typedFields[i].key] = v; });
                 return next;
               })}
               onFilled={() => setError(null)}
@@ -207,6 +238,99 @@ function FieldRow({ field, value, onChange, onFocus, onBlur, inputRef }: {
           {field.choices.map((c) => <option key={c} value={c} />)}
         </datalist>
       ) : null}
+    </div>
+  );
+}
+
+// A file input's choice for this run: a file picked in the app (the page
+// only ever holds a token and the name, never where the file is), or the
+// person attaches it in the browser when the run gets there.
+type FileChoice = { token: string; name: string } | { attachMyself: true };
+
+// What "What it will do" shows for a file the person attaches themselves.
+const ATTACH_MYSELF_MARK = '\u0000attach-myself';
+
+type PickResult = { token?: string; name?: string; canceled?: boolean; error?: string } | undefined;
+
+function FileRow({ field, choice, onChoose, onFocus, onBlur, buttonRef }: {
+  field: RunFormField;
+  choice?: FileChoice;
+  onChoose: (choice: FileChoice | null) => void;
+  onFocus: () => void;
+  onBlur: () => void;
+  buttonRef: (el: HTMLButtonElement | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const id = `run-field-${field.key}`;
+  const byHand = !!choice && 'attachMyself' in choice;
+  const picked = choice && 'token' in choice ? choice : undefined;
+
+  async function choose() {
+    setProblem(null);
+    const pick = (window as { electronAPI?: { pickUploadFile?: (accept?: string) => Promise<PickResult> } }).electronAPI?.pickUploadFile;
+    if (typeof pick !== 'function') {
+      setProblem('Choosing a file works in the NodeBrain app, not in a web browser.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await pick(field.accept);
+      if (r?.token && r.name) onChoose({ token: r.token, name: r.name });
+      else if (r?.error) setProblem(r.error);
+    } catch {
+      setProblem("The file picker didn't open. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const link = 'text-xs text-brain-accent hover:text-brain-text underline-offset-2 hover:underline transition-colors';
+  return (
+    <div role="group" aria-labelledby={`${id}-label`}>
+      <p id={`${id}-label`} className="flex items-center gap-1.5 text-xs font-medium text-brain-text-dim mb-1.5">
+        <Paperclip size={11} className="flex-shrink-0" />
+        <span className="truncate">{field.label}</span>
+        {!field.required && <span className="text-brain-text-muted font-normal">(optional)</span>}
+      </p>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+        {picked && (
+          <span title={picked.name}
+            className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-brain-border bg-brain-bg px-2.5 py-1.5 text-sm text-brain-text">
+            <FileText size={13} className="flex-shrink-0 text-brain-text-dim" />
+            <span className="truncate">{picked.name}</span>
+          </span>
+        )}
+        {byHand ? (
+          <>
+            <span className="text-sm text-brain-text">You'll attach it in the browser when the run gets there.</span>
+            <button type="button" onClick={() => onChoose(null)} className={link}>Choose a file instead</button>
+          </>
+        ) : (
+          <>
+            <button
+              id={id}
+              ref={buttonRef}
+              type="button"
+              onClick={choose}
+              onFocus={onFocus}
+              onBlur={onBlur}
+              disabled={busy}
+              className="px-3 py-1.5 text-sm border border-brain-border hover:border-brain-accent bg-brain-bg text-brain-text rounded-lg disabled:opacity-40 transition-colors"
+            >
+              {busy ? 'Choosing…' : picked ? 'Choose another' : 'Choose file'}
+            </button>
+            <span className="text-xs text-brain-text-muted">or</span>
+            <button type="button" onClick={() => { setProblem(null); onChoose({ attachMyself: true }); }} className={link}>
+              Attach it myself when the run gets there
+            </button>
+          </>
+        )}
+      </div>
+      {field.multiple && !byHand && (
+        <p className="text-xs text-brain-text-muted mt-1.5">The site takes several files here. NodeBrain attaches one: the file you choose.</p>
+      )}
+      {problem && <p role="alert" className="text-xs text-brain-error mt-1.5">{problem}</p>}
     </div>
   );
 }
@@ -324,12 +448,14 @@ function StepLine({ step, byKey, values, focused }: {
   values: Record<string, string>;
   focused: string | null;
 }) {
+  // "Attach it myself": this step waits for the person, like a hand-off.
+  const attachYourself = step.segments.some((g) => 'field' in g && values[g.field] === ATTACH_MYSELF_MARK);
   return (
     <li className="flex gap-2 text-xs text-brain-text leading-relaxed">
       <span className="w-3 flex-shrink-0 mt-0.5">
-        {step.pause && (
+        {(step.pause || attachYourself) && (
           <PauseCircle size={12} className="text-brain-warning"
-            aria-label={step.pause === 'handoff' ? 'You do this step' : 'Stops so you can check first'} />
+            aria-label={step.pause === 'confirm' ? 'Stops so you can check first' : 'You do this step'} />
         )}
       </span>
       <span className="min-w-0 break-words">
@@ -341,6 +467,7 @@ function StepLine({ step, byKey, values, focused }: {
             {step.pause === 'handoff' ? ' — waits for you to do this' : ' — waits for you to check first'}
           </span>
         )}
+        {attachYourself && !step.pause && <span className="text-brain-warning"> — waits for you to attach it</span>}
         {step.optional && <span className="text-brain-text-muted"> — only if it appears</span>}
       </span>
     </li>
@@ -351,6 +478,13 @@ function StepLine({ step, byKey, values, focused }: {
 function ValueMark({ field, value, active }: { field?: RunFormField; value: string; active: boolean }) {
   const label = field?.label ?? 'a value';
   const ring = active ? 'ring-1 ring-brain-accent' : '';
+  if (value === ATTACH_MYSELF_MARK) {
+    return (
+      <span title={label} className={`inline-block rounded px-1 border border-dashed border-brain-warning/60 text-brain-warning ${ring}`}>
+        the file you attach
+      </span>
+    );
+  }
   if (!value.trim()) {
     return (
       <span className={`inline-block rounded px-1 border border-dashed border-brain-border-bright text-brain-text-muted italic ${ring}`}>
