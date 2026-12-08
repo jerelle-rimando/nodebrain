@@ -592,18 +592,36 @@ class RecordingSession {
   // the file (replayEngine.ts attachFile).
   // A pick into the same box just before, with nothing else in between, was
   // replaced by this one: only the last file picked counts.
+  //
+  // Letters typed while the dialog was opening land on whatever was clicked
+  // (a drop area, a button) and get recorded as key presses between the
+  // click and the pick. Left there, they kept the click from being folded
+  // in, and a replay clicked the area and opened a real file dialog nobody
+  // answered (seen 2026-12-08: "s", "t", "i" after a click on a drop area).
+  // So presses of a single printable character (Shift allowed, no Ctrl, Alt
+  // or Windows key) on the clicked element itself, when it isn't something
+  // you type into, are dropped along with the click: typing on a button or
+  // a drop area does nothing on the page. Enter and Space are never skipped
+  // (they activate things), nor Tab, arrows, Escape or any shortcut.
   // Returns the recorded step now before this one.
   private absorbUploadOpeners(step: CapturedStep): CapturedStep | undefined {
     const before = () => [...this.steps].reverse().find((s) => !s.picked);
-    let prev = before();
     const leaves = (s: CapturedStep) => s.signals.some((g) => g.name === 'navigation' || g.name === 'popup');
     const opens = (s: CapturedStep) => s.action === 'click'
       || (s.action === 'press' && !s.args.modifiers && (s.args.key === 'Enter' || s.args.key === ' '));
-    if (prev && prev.pageAlias === step.pageAlias && !leaves(prev) && opens(prev) && prev.locator) {
-      step.args = { ...step.args, opener: { locator: prev.locator, fingerprint: prev.fingerprint } };
-      this.steps.splice(this.steps.indexOf(prev), 1);
-      prev = before();
+    const recorded = this.steps.filter((s) => !s.picked);
+    let i = recorded.length - 1;
+    const stray: CapturedStep[] = [];
+    while (i >= 0 && isStrayKey(recorded[i], step.pageAlias)) stray.push(recorded[i--]);
+    const opener = recorded[i];
+    const strayOnOpener = opener && stray.every((s) => !s.locator || s.locator === opener.locator);
+    if (opener && strayOnOpener && opener.pageAlias === step.pageAlias && !leaves(opener) && opens(opener) && opener.locator
+        && !typedInto(opener)) {
+      step.args = { ...step.args, opener: { locator: opener.locator, fingerprint: opener.fingerprint } };
+      for (const s of [...stray, opener]) this.steps.splice(this.steps.indexOf(s), 1);
+      if (stray.length) console.log(`[recorder] dropped ${stray.length} key press(es) typed on the file dialog's opener`);
     }
+    let prev = before();
     if (prev && prev.action === 'upload' && prev.pageAlias === step.pageAlias && prev.locator === step.locator && !leaves(prev)) {
       if (!step.args.opener && prev.args.opener) step.args = { ...step.args, opener: prev.args.opener };
       this.steps.splice(this.steps.indexOf(prev), 1);
@@ -1522,6 +1540,25 @@ function selectorName(selector: string | undefined): string | undefined {
   const last = selector?.split(' >> ').pop() ?? '';
   const m = /^internal:label="((?:[^"\\]|\\.)*)"[is]?$/.exec(last) ?? /\[name="((?:[^"\\]|\\.)*)"[is]?\]$/.exec(last);
   return m ? m[1].replace(/\\(.)/g, '$1') : undefined;
+}
+
+// A key press that can't have done anything on a button, label or drop area:
+// one printable character, Shift at most (recorder modifier bits: 1 Alt,
+// 2 Control, 4 Meta, 8 Shift).
+function isStrayKey(s: CapturedStep, pageAlias: string): boolean {
+  if (s.action !== 'press' || s.pageAlias !== pageAlias || s.signals.length) return false;
+  const key = typeof s.args.key === 'string' ? s.args.key : '';
+  const mods = typeof s.args.modifiers === 'number' ? s.args.modifiers : 0;
+  return [...key].length === 1 && key !== ' ' && (mods & ~8) === 0;
+}
+
+// Something a person types into: typing there changes it, so key presses on
+// it are never treated as stray.
+function typedInto(s: CapturedStep): boolean {
+  const fp = s.fingerprint;
+  const role = fp.role ?? '';
+  return ['textbox', 'searchbox', 'combobox', 'spinbutton'].includes(role)
+    || fp.tag === 'textarea' || (fp.tag === 'input' && !['button', 'submit', 'reset', 'file', 'checkbox', 'radio', 'image'].includes(fp.inputType ?? 'text'));
 }
 
 // A file box's name on the run form: the page's own label for it. The
