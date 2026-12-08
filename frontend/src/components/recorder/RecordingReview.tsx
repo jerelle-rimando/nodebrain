@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Paperclip } from 'lucide-react';
 import type { RecordedValue, RecordedValueMode, RecordingStatus } from '@shared/types';
 import { useStore } from '../../stores/appStore';
 import { api } from '../../utils/api';
@@ -47,7 +47,9 @@ function ReviewDialog({ status }: { status: RecordingStatus }) {
     setChoices((c) => ({ ...c, [stepKey]: { ...c[stepKey], ...patch } }));
 
   const trimmedName = name.trim();
-  const changingCount = draft.values.filter((v) => choices[v.stepKey]?.mode === 'changes').length;
+  // Every file attached is asked for on each run (it can't be "always this").
+  const uploads = draft.uploads ?? [];
+  const changingCount = draft.values.filter((v) => choices[v.stepKey]?.mode === 'changes').length + uploads.length;
 
   async function save() {
     if (!trimmedName || busy) return;
@@ -151,6 +153,28 @@ function ReviewDialog({ status }: { status: RecordingStatus }) {
               </>
             )}
           </div>
+
+          {uploads.length > 0 && (
+            <div>
+              <p className="text-xs font-medium text-brain-text-dim uppercase tracking-wider mb-1">Files it attaches</p>
+              <p className="text-xs text-brain-text-muted mb-2">
+                Each time this runs, you choose the file, or attach it yourself in the browser when the run gets there.
+              </p>
+              <ul className="space-y-2">
+                {uploads.map((u) => (
+                  <li key={u.stepKey} className="flex items-center gap-3 rounded-lg border border-brain-border bg-brain-bg px-3 py-2.5">
+                    <Paperclip size={14} className="flex-shrink-0 text-brain-text-dim" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm text-brain-text truncate" title={u.label}>Attaches a file{u.label === 'Attachment' ? '' : ` to "${u.label}"`}</p>
+                      {u.fileName && (
+                        <p className="text-xs text-brain-text-dim truncate" title={u.fileName}>You attached {u.fileName} this time</p>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {(draft.maybeOptional ?? []).length > 0 && (
             <div>

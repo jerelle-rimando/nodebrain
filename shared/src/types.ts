@@ -189,7 +189,8 @@ export type WorkflowValueSource = 'none' | 'literal' | 'field' | 'credential';
 //   option  → the option(s) chosen in a native <select>
 //   locator → substituted for WORKFLOW_VALUE_PLACEHOLDER in `locator` (and in
 //             fingerprint strings), e.g. a click on role=option[name="{{value}}"]
-//   file    → a file path for upload
+//   file    → the file the run attaches (upload). The run's input names the
+//             file; its path never leaves the backend (replay/pickedFiles.ts).
 export type WorkflowValueTarget = 'text' | 'option' | 'locator' | 'file';
 
 export const WORKFLOW_VALUE_PLACEHOLDER = '{{value}}';
@@ -213,6 +214,10 @@ export interface WorkflowStepFingerprint {
   container?: string; // name of the list or group an option sits in, e.g. 'State'
   autocomplete?: string;
   fieldIndex?: number; // position among the page's visible fill-in fields, from 1
+  // A file input's own accept and multiple attributes, as recorded. The run
+  // form's file picker offers those types (advisory: the site decides).
+  accept?: string;
+  multiple?: boolean;
 }
 
 export type WorkflowSignal =
@@ -383,6 +388,16 @@ export interface RecordingDraft {
   usesSavedLogin: boolean; // a sign-in was typed; it's saved to the Vault, not listed
   maybeOptional: MaybeOptionalStep[]; // clicks that put away a pop-up or banner nobody asked for
   repeats: RepeatedSteps[]; // steps done twice in a row with the page unchanged in between
+  uploads?: RecordedUpload[]; // files attached: each run asks for the file
+}
+
+// A file the person attached while recording. It can't be "always this"
+// (the page never says where on the computer the file was), so each one
+// becomes a file input on the run form.
+export interface RecordedUpload {
+  stepKey: string;
+  label: string; // the page's label for the field, else "Attachment"
+  fileName?: string; // the name of the file picked while recording
 }
 
 // Steps the person did twice in a row (usually because the first click
@@ -509,7 +524,16 @@ export interface RunFormField {
   // set for secret fields: those are never stored or sent back.
   previousValue?: string;
   choices?: string[]; // a question's buttons when recorded (Yes / No)
+  // File fields: the page's accept attribute (the picker's filter) and
+  // whether it takes several files. Never set for other kinds.
+  accept?: string;
+  multiple?: boolean;
 }
+
+// A file field's value on POST /workflows/:id/runs. Never a path: a token
+// from the app's file picker, or "the person attaches it in the browser".
+export type RunFileChoice = { fileToken: string } | { attachMyself: true };
+export type RunInputValue = string | RunFileChoice;
 
 // A step sentence: plain text, with the run's value dropped in where a
 // field's value lands.

@@ -6,7 +6,7 @@ import type { BrowserContext, ElementHandle, Frame, Locator, Page } from 'playwr
 import {
   SITE_LOGIN_PROVIDER, WORKFLOW_VALUE_PLACEHOLDER,
   type RecordingState, type RecordingStatus, type RecordingResult, type RecordingDraft,
-  type RecordedValueChoice, type SaveRecordingRequest,
+  type RecordedValueChoice, type SaveRecordingRequest, type RecordedValue, type RecordedUpload,
   type WorkflowStepAction, type WorkflowStepFingerprint, type WorkflowSignal,
 } from '../../shared-types';
 import { getDataDir, dbTransaction } from '../db/database';
@@ -69,6 +69,7 @@ interface PageRecord {
     tag?: string; inputType?: string; autocomplete?: string; nameAttr?: string; testId?: string;
     label?: string; placeholder?: string; urlPath?: string; origin?: string; framePath?: string[]; title?: string;
     names?: string[]; optionLabels?: string[]; fieldIndex?: number;
+    accept?: string; multiple?: boolean; // a file box's own attributes
     wrapped?: boolean; // a click on a plain box around this field, re-aimed at the field
     choiceGroup?: ChoiceGroup; // a button answering a question (pageScript.ts choiceGroupOf)
     layer?: LayerFacts; // the click was inside a pop-up or banner (pageScript.ts layerOf)
@@ -133,6 +134,16 @@ const SAVED_RESULT_TTL_MS = 60 * 60 * 1000;
 const INERT_KEYS = new Set(['CapsLock', 'NumLock', 'ScrollLock', 'Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'OS', 'Fn']);
 // Keys that only move the caret inside a text field.
 const CARET_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End']);
+// What a page reads from a file box once a file is picked: the browser's
+// stand-in folder, then the file's name. Never the real folder.
+const FAKEPATH = /^C:\\fakepath\\/i;
+
+interface UploadFacts {
+  fileName?: string;
+  accept?: string;
+  multiple?: boolean;
+  checked: boolean; // the element was there and is a file box
+}
 
 const sessions = new Map<string, RecordingSession>();
 
@@ -431,11 +442,14 @@ class RecordingSession {
   private async matchRecord(page: Page, action: RecorderAction, facts: SnapshotFacts): Promise<PageRecord | undefined> {
     const kinds: Record<string, PageRecord['kind'][]> = {
       click: ['click'], check: ['click', 'change'], uncheck: ['click', 'change'],
-      fill: ['input'], select: ['change'], setInputFiles: ['change'], press: ['keydown'],
+      fill: ['input'], select: ['change'], setInputFiles: ['input', 'change'], press: ['keydown'],
     };
     const wanted = kinds[action.name];
     if (!wanted) return undefined;
-    const name = facts.name?.toLowerCase();
+    // A file box is often hidden, or gone by now (drop areas make a fresh
+    // one), so the snapshot has no name for it; the selector still has the
+    // name Playwright found ("Extra attachment" in internal:label="…").
+    const name = (facts.name ?? (action.name === 'setInputFiles' ? selectorName(action.selector) : undefined))?.toLowerCase();
     const fits = (r: PageRecord): boolean => {
       const t = r.fp.inputType;
       switch (action.name) {
@@ -540,6 +554,7 @@ class RecordingSession {
       this.steps.splice(this.steps.indexOf(prevRecorded), 1);
       prevRecorded = [...this.steps].reverse().find((s) => !s.picked);
     }
+    if (step.action === 'upload') prevRecorded = this.absorbUploadOpeners(step);
     if (!step.record && prevRecorded) step.eventTs = Math.min(step.eventTs, prevRecorded.eventTs + 1);
     // Goes ahead of any mouse-down pick that happened after it (picks are
     // reported 500 ms late, so one may already be in the list).
@@ -565,6 +580,36 @@ class RecordingSession {
       if (s.action !== 'click' && !caretMove) return undefined;
     }
     return undefined;
+  }
+
+  // A file is only ever picked through the browser's file dialog, and that
+  // opens from a click (or Enter or Space) on the page: on the file box, its
+  // label, or a "Browse" button or drop area that opens it. That click is
+  // recorded just before the pick. Replayed as a click, it would open
+  // Windows' file dialog in the run's window with nobody there to answer
+  // it. So it becomes part of the upload step, as its opener: replay clicks
+  // it, with the dialog caught, only when the file box itself can't take
+  // the file (replayEngine.ts attachFile).
+  // A pick into the same box just before, with nothing else in between, was
+  // replaced by this one: only the last file picked counts.
+  // Returns the recorded step now before this one.
+  private absorbUploadOpeners(step: CapturedStep): CapturedStep | undefined {
+    const before = () => [...this.steps].reverse().find((s) => !s.picked);
+    let prev = before();
+    const leaves = (s: CapturedStep) => s.signals.some((g) => g.name === 'navigation' || g.name === 'popup');
+    const opens = (s: CapturedStep) => s.action === 'click'
+      || (s.action === 'press' && !s.args.modifiers && (s.args.key === 'Enter' || s.args.key === ' '));
+    if (prev && prev.pageAlias === step.pageAlias && !leaves(prev) && opens(prev) && prev.locator) {
+      step.args = { ...step.args, opener: { locator: prev.locator, fingerprint: prev.fingerprint } };
+      this.steps.splice(this.steps.indexOf(prev), 1);
+      prev = before();
+    }
+    if (prev && prev.action === 'upload' && prev.pageAlias === step.pageAlias && prev.locator === step.locator && !leaves(prev)) {
+      if (!step.args.opener && prev.args.opener) step.args = { ...step.args, opener: prev.args.opener };
+      this.steps.splice(this.steps.indexOf(prev), 1);
+      prev = before();
+    }
+    return prev;
   }
 
   // An option chosen on mouse-down (see pageScript.ts). Playwright reported
@@ -692,6 +737,8 @@ class RecordingSession {
   }
 
   private async buildStep(page: Page, action: RecorderAction): Promise<CapturedStep | undefined> {
+    const upload = await this.uploadOf(page, action);
+    if (upload) return this.buildUpload(page, action, upload);
     let facts = this.factsOf(action);
     const record = await this.matchRecord(page, action, facts);
     let locator = action.selector;
@@ -749,8 +796,6 @@ class RecordingSession {
           value: labels.length === values.length && labels.length ? labels.join(', ') : values.join(', '),
         };
       }
-      case 'setInputFiles':
-        return { ...base, action: 'upload', args: { fileNames: action.files ?? [] } };
       case 'fill': {
         const step: CapturedStep = { ...base, action: 'fill', args: {} };
         await this.applyFillValue(step, page, action);
@@ -761,7 +806,98 @@ class RecordingSession {
     }
   }
 
+  // A file picked into a file box. Playwright's recorder (the mode NodeBrain
+  // uses, with aria snapshots) treats a file box like any text box: it
+  // reports a fill whose text is what the page sees, "C:\fakepath\<name>".
+  // Its older recorder tool reports setInputFiles with the file names; that
+  // shape is handled the same way in case a Playwright update brings it
+  // back. Measured on 1.64.1 (2026-12-08): a fill, never setInputFiles.
+  //
+  // The element is checked to really be a file box: a text box that someone
+  // typed "C:\fakepath\…" into stays a fill. A box gone by the time this
+  // runs (drop-zone libraries often remove it after the pick) can't be
+  // checked, and is kept as an upload: the browser writes that text only
+  // for a picked file.
+  private async uploadOf(page: Page, action: RecorderAction): Promise<UploadFacts | undefined> {
+    let fileName: string | undefined;
+    if (action.name === 'setInputFiles') fileName = action.files?.[0];
+    else if (action.name === 'fill' && typeof action.text === 'string' && FAKEPATH.test(action.text)) {
+      fileName = action.text.replace(FAKEPATH, '');
+    } else return undefined;
+    if (!action.selector) return undefined;
+    const el = await page.locator(action.selector).first().evaluate(
+      (e: any) => ({
+        isFile: e.tagName === 'INPUT' && String(e.type).toLowerCase() === 'file',
+        accept: (e.getAttribute('accept') ?? '').trim() || undefined,
+        multiple: !!e.multiple,
+      }),
+      undefined, { timeout: 1_000 },
+    ).catch(() => undefined);
+    if (el && !el.isFile) return undefined;
+    return { fileName: fileName || undefined, accept: el?.accept, multiple: el?.multiple, checked: !!el };
+  }
+
+  private async buildUpload(page: Page, action: RecorderAction, upload: UploadFacts): Promise<CapturedStep | undefined> {
+    const facts = this.factsOf(action);
+    // Paired as a file pick: the box's input/change, not a text box's input.
+    const record = await this.matchRecord(page, { ...action, name: 'setInputFiles' }, facts);
+    if (record) {
+      // A pick fires input, then change. Both are this step's; left over,
+      // the change was paired with the next pick (a different box), and each
+      // later upload got the box before it (seen 2026-12-08). The change can
+      // land a moment after this runs.
+      const usedUp = () => { for (const r of this.records) if (sameElement(r, record)) r.consumed = true; };
+      usedUp();
+      setTimeout(usedUp, 1_000);
+    }
+    if (!upload.checked && record?.fp.inputType !== 'file') {
+      // Neither the element nor the page's record says it's a file box.
+      // Only the "C:\fakepath\" text does; that's still the browser's own
+      // wording for a picked file, so it's kept as an upload.
+      console.log('[recorder] a file pick whose box had gone; kept as an upload');
+    }
+    const fingerprint = this.fingerprintOf(facts, record);
+    // No label element and no snapshot name (a hidden or vanished box): its
+    // aria-label, which is what Playwright's selector named it by.
+    if (!fingerprint.label && !fingerprint.name) {
+      const own = record?.fp.names?.[0] ?? selectorName(action.selector);
+      if (own) fingerprint.label = own;
+    }
+    const accept = record?.fp.accept ?? upload.accept;
+    const multiple = record?.fp.multiple ?? upload.multiple;
+    if (accept) fingerprint.accept = accept;
+    if (multiple) fingerprint.multiple = true;
+    fingerprint.inputType ??= 'file';
+    return {
+      recorderName: action.name,
+      action: 'upload',
+      locator: action.selector,
+      reaimed: false,
+      facts,
+      record,
+      fingerprint,
+      pageAlias: this.aliasOf(page),
+      origin: record?.fp.origin ?? safeOrigin(page.url()),
+      signals: [...(record?.pendingSignals ?? [])] as WorkflowSignal[],
+      snapshot: action.ariaSnapshot,
+      ref: action.ref,
+      at: Date.now(),
+      eventTs: record?.pageTs ?? Date.now(),
+      // Only the file's name: the page never says where the file was.
+      args: { fileNames: upload.fileName ? [upload.fileName] : [] },
+    };
+  }
+
   private async updateStep(step: CapturedStep, page: Page, action: RecorderAction): Promise<void> {
+    if (step.action === 'upload') {
+      // Another file picked into the same box: the last pick counts.
+      step.snapshot = action.ariaSnapshot ?? step.snapshot;
+      step.ref = action.ref ?? step.ref;
+      const name = action.name === 'setInputFiles' ? action.files?.[0]
+        : typeof action.text === 'string' && FAKEPATH.test(action.text) ? action.text.replace(FAKEPATH, '') : undefined;
+      if (name) step.args = { ...step.args, fileNames: [name] };
+      return;
+    }
     step.snapshot = action.ariaSnapshot ?? step.snapshot;
     step.ref = action.ref ?? step.ref;
     // A re-aimed click keeps the field's locator: Playwright's still names the box.
@@ -1083,6 +1219,9 @@ class RecordingSession {
       values: valueRows(steps),
       maybeOptional: maybeOptional(steps),
       repeats: repeatedSteps(steps),
+      uploads: this.steps.flatMap((s, i) => (s.action === 'upload'
+        ? [{ stepKey: steps[i].stepKey, label: uploadLabel(s.fingerprint, s.args.opener), fileName: (s.args.fileNames as string[] | undefined)?.[0] }]
+        : [])),
       steps: this.steps.map((s, i) => ({
         stepKey: steps[i].stepKey,
         position: i,
@@ -1203,12 +1342,32 @@ class RecordingSession {
 
         const workflow = createWorkflow({ siteAgentId: siteAgent.id, name });
 
-        // Every value marked "Changes" becomes an input field, in step order.
+        // Every value marked "Changes" becomes an input field, and so does
+        // every file attached: a file is never "always this", since the page
+        // never said where on the computer it was. In step order.
         const usedKeys = new Set<string>();
         const fieldIds = new Map<string, string>();
-        for (const row of draft.values) {
+        const stepIndex = new Map(dsteps.map((d, i) => [d.stepKey, i]));
+        const asks: Array<{ stepKey: string; row?: RecordedValue; upload?: RecordedUpload }> = [
+          ...draft.values.filter((row) => choiceFor(row.stepKey).mode === 'changes').map((row) => ({ stepKey: row.stepKey, row })),
+          ...(draft.uploads ?? []).filter((u) => !this.droppedKeys.has(u.stepKey)).map((upload) => ({ stepKey: upload.stepKey, upload })),
+        ].sort((a, b) => (stepIndex.get(a.stepKey) ?? 0) - (stepIndex.get(b.stepKey) ?? 0));
+        for (const ask of asks) {
+          if (ask.upload) {
+            const field = createField(workflow.id, {
+              key: fieldKeyFor(ask.upload.label, usedKeys),
+              label: ask.upload.label,
+              kind: 'file',
+              secret: false,
+              recordedValue: ask.upload.fileName,
+              required: true,
+              position: fieldIds.size,
+            });
+            fieldIds.set(ask.stepKey, field.id);
+            continue;
+          }
+          const row = ask.row!;
           const choice = choiceFor(row.stepKey);
-          if (choice.mode !== 'changes') continue;
           const field = createField(workflow.id, {
             key: fieldKeyFor(row.label, usedKeys),
             label: row.label,
@@ -1240,6 +1399,9 @@ class RecordingSession {
             snapshotPath: snapshotPaths[i],
             optional: this.optionalKeys.has(key),
           };
+          if (s.action === 'upload' && fieldIds.has(key)) {
+            return { ...input, valueSource: 'field', fieldId: fieldIds.get(key), valueTarget: 'file' };
+          }
           if (s.usesSavedLogin) {
             input.valueSource = 'credential';
             input.valueTarget = 'text';
@@ -1354,6 +1516,33 @@ export function fingerprintFromFacts(facts: SnapshotFacts, fp?: PageRecord['fp']
 
 export type PageElementFacts = PageRecord['fp'];
 
+// The name a Playwright selector found its element by, from its last part:
+// internal:label="Extra attachment"i, internal:role=button[name="Signed form"i].
+function selectorName(selector: string | undefined): string | undefined {
+  const last = selector?.split(' >> ').pop() ?? '';
+  const m = /^internal:label="((?:[^"\\]|\\.)*)"[is]?$/.exec(last) ?? /\[name="((?:[^"\\]|\\.)*)"[is]?\]$/.exec(last);
+  return m ? m[1].replace(/\\(.)/g, '$1') : undefined;
+}
+
+// A file box's name on the run form: the page's own label for it. The
+// browser's words on the button itself ("Choose File", "No file chosen")
+// aren't a label; with nothing else, it's "Attachment".
+export const UPLOAD_FALLBACK_LABEL = 'Attachment';
+const CHOOSER_WORDS = /^(choose|select|browse|pick|add)( an?| your)? files?( to upload)?\W*$|^no files? (chosen|selected)$|^browse\W*$|^upload( an?)?( files?)?$/i;
+
+// A box with no label of its own, opened from a drop area or button ("Drop a
+// receipt here, or click to choose one"), is named by what opened it: that's
+// the page's own wording for it.
+export function uploadLabel(fp: WorkflowStepFingerprint, opener?: unknown): string {
+  const by = (opener && typeof opener === 'object' ? (opener as { fingerprint?: WorkflowStepFingerprint }).fingerprint : undefined);
+  for (const raw of [fp.label, fp.name, fp.placeholder, by?.label, by?.name]) {
+    // Chrome can add the box's state to its name: "Invoice file: No file chosen".
+    const t = raw?.replace(/\s+/g, ' ').replace(/:?\s*no files? (chosen|selected)$/i, '').trim();
+    if (t && !CHOOSER_WORDS.test(t) && !t.includes(WORKFLOW_VALUE_PLACEHOLDER)) return t.length > 80 ? `${t.slice(0, 77).trimEnd()}…` : t;
+  }
+  return UPLOAD_FALLBACK_LABEL;
+}
+
 function fallbackName(): string {
   return `Recorded ${new Date().toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}`;
 }
@@ -1414,8 +1603,8 @@ function describe(s: CapturedStep): string {
     case 'uncheck':
       return `Unticked ${what}`;
     case 'upload': {
-      const files = (s.args.fileNames as string[] | undefined) ?? [];
-      return `Attached ${files.join(', ') || 'a file'}`;
+      const label = uploadLabel(s.fingerprint, s.args.opener);
+      return label === UPLOAD_FALLBACK_LABEL ? 'Attaches a file' : `Attaches a file to "${label}"`;
     }
     default:
       return s.action;

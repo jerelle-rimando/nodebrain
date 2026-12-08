@@ -73,6 +73,12 @@ export const ELEMENT_FACTS_SOURCE = `  const clean = (s, max = 120) => (s || '')
               isButtonLike ? clean(el.value) : undefined, textOf(el)].filter(Boolean),
     };
     if (tag === 'select') fp.optionLabels = Array.from(el.selectedOptions || []).map((o) => clean(o.label || o.text));
+    // A file box: which types it takes and whether it takes several. Only
+    // its attributes; the page never sees where the file was on the computer.
+    if (fp.inputType === 'file') {
+      fp.accept = attr('accept');
+      if (el.multiple) fp.multiple = true;
+    }
     if (!isButtonLike) fp.fieldIndex = fieldIndexOf(el);
     return fp;
   }
