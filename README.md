@@ -258,6 +258,7 @@ Future versions may support web or hosted environments — see [Security & Archi
 
 ## Known Limitations 🚧
 
+- **Programs already running as you** — only NodeBrain's own app can use its local API: other programs, other Windows accounts and web pages are refused (see [SECURITY.md](SECURITY.md)). But a program already running under your Windows account can read NodeBrain's memory or its files directly, and nothing inside the app can stop that. Don't run software you don't trust on the account you use NodeBrain on.
 - **Attaching files** — a workflow attaches one file per upload step, even when the site's upload box takes several. Files dragged onto a page while recording aren't recorded: click the upload area and choose the file instead. Some sites open a kind of file picker NodeBrain can't fill in; for those, choose **Attach it myself when the run gets there** on the run form.
 - **Ask about this site can't act** — the Dashboard's chat explains a site's workflows and how its runs went, but it can't run, record or fix a workflow, or use tools. Tool actions run through agents: open one on the NodeGraph and give it the task from its panel or its chat.
 - **Tool calling reliability** — varies by AI provider. OpenAI GPT-4o and Anthropic Claude have the most reliable tool calling. Groq works but may need explicit prompts for complex tool use.
@@ -281,7 +282,7 @@ NodeBrain's local-first architecture mitigates many of these risks by design:
 - Your agents only have access to what you explicitly connect in the Vault
 - The vault's master key is removed from the environment before any MCP server starts, so a server cannot decrypt your stored credentials
 - Built-in integration packages are pinned to specific versions, so a compromised upstream release is not silently pulled in on launch
-- CORS restricts browser-based access to localhost only (any port) — no external origins can reach the backend, adding an additional layer of protection
+- Only NodeBrain's own app can use the local API: requests must be addressed to the backend by its own name, come from no web page or from the app's own page, and carry a key the app makes at every launch. Other programs, other Windows accounts and web pages are refused (see [SECURITY.md](SECURITY.md))
 
 **Where your data goes (be aware):**
 

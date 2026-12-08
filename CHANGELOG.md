@@ -6,6 +6,11 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 
 ## Unreleased
 
+### Security
+
+- Other programs on your computer, and web pages, can no longer control NodeBrain. Before this, anything running on your computer could start runs or add integrations without you. Only the NodeBrain app itself can now.
+- A program already running under your Windows account can still read NodeBrain's memory and files directly. No app can prevent that, so keep software you don't trust off that account.
+
 ### Attaching files
 
 - Workflows can now attach files. When you attach a file while recording, by clicking a **Choose file** button, a link or an upload area, the recording keeps it as a step that attaches a file. Before, that step was recorded wrongly and the run stopped there.
