@@ -83,7 +83,7 @@ copy backend\.env.example backend\.env
 npm run dev
 ```
 
-This starts both the backend (port 3001) and frontend (port 5173) simultaneously.
+This starts both the backend (port 3001) and frontend (port 5173) simultaneously. It runs the backend from its source, for development. The compiled backend (`npm start` or pm2 in `backend/`) only answers the NodeBrain desktop app that starts it and refuses everything else, so don't run it on its own.
 
 Open your browser and go to:
 
