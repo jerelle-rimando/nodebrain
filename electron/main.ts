@@ -1126,14 +1126,24 @@ function serveStaticFrontend(): Promise<void> {
     log(`Proxy target: ${backendHost}:${backendProxyPort}`);
 
     const server = http.createServer((req, res) => {
+      // Only requests addressed to this server by its own name: a web page
+      // that points its hostname at 127.0.0.1 (DNS rebinding) sends another Host.
+      const host = String(req.headers.host ?? '').toLowerCase();
+      if (host !== `localhost:${port}` && host !== `127.0.0.1:${port}`) {
+        res.writeHead(403, { 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
       if (req.url?.startsWith('/api')) {
+        // Addressed to the backend by its own name, which its Host check needs.
+        const headers: http.OutgoingHttpHeaders = { ...req.headers, host: `${backendHost}:${backendProxyPort}` };
         const proxyReq = http.request(
           {
             hostname: backendHost,
             port: backendProxyPort,
             path: req.url,
             method: req.method,
-            headers: req.headers,
+            headers,
           },
           (proxyRes) => {
             res.writeHead(proxyRes.statusCode ?? 200, proxyRes.headers);

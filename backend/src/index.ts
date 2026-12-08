@@ -32,6 +32,7 @@ import { workflowsRouter } from './routes/workflows';
 import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
 import { listenForPickedFiles } from './replay/pickedFiles';
+import { hostGuard, setPort } from './security/apiGuard';
 import { registerTelemetrySubscribers } from './telemetry/subscribers';
 import { emitUsageSnapshot } from './telemetry/usageSnapshot';
 
@@ -73,6 +74,7 @@ process.on('unhandledRejection', (reason) => {
 
 const PORT = Number(process.env.PORT) || 3001;
 const BIND_HOST = process.env.NODEBRAIN_BIND_HOST ?? '127.0.0.1';
+setPort(PORT);
 
 // Whether the person uses AI, as Electron knew it when it started this
 // process ('0': chose no AI, or hasn't chosen yet). Unset (dev, older
@@ -88,6 +90,8 @@ function startAiBackgroundWork(): void {
 }
 const app = express();
 
+// Requests must be addressed to this backend by name (security/apiGuard.ts).
+app.use(hostGuard);
 app.use(cors({
   origin(origin, callback) {
     if (!origin || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
