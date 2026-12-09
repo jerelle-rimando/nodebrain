@@ -22,6 +22,7 @@ import { requestTakeControl } from '../browser/takeControl';
 import { fillTemplate, findElement, SETTLED_MS } from './elementFinder';
 import { trackActivity } from './pageActivity';
 import { isTypeahead, offers, readBack, sameValue, waitForList, LIST_STILL_MS } from './typeahead';
+import { fieldLabel } from '../recorder/reviewDraft';
 import { describeErrors, lastingNewErrors, readPageErrors, type PageError } from './pageErrors';
 import { takeFinalPicture } from './finalPicture';
 import { onAnotherPageFor, pathOf, type PlaceNow } from './pagePath';
@@ -1912,7 +1913,9 @@ export function describeStepTarget(
   // inside an option (Pie's class-code list) gets the option's locator and
   // the paragraph's facts.
   const fromLocator = locatorRoleName(step.locator);
-  let name = fp.label || fp.name || fp.placeholder || fromLocator?.name;
+  // Last, the row's label or the placeholder the control draws (a box with
+  // no label of its own: reviewDraft.ts fieldLabel).
+  let name = fp.label || fp.name || fp.placeholder || fromLocator?.name || fieldLabel(fp, false);
   if (name?.includes(WORKFLOW_VALUE_PLACEHOLDER)) {
     const secret = step.literalSecret || (step.fieldId ? fieldsById.get(step.fieldId)?.secret : false);
     if (secret || value === undefined) return 'the option you chose';

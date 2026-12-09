@@ -54,8 +54,31 @@ export function valueKindOf(step: DraftStep): RecordedValueKind | null {
   return null;
 }
 
-function fieldName(fp: WorkflowStepFingerprint): string | undefined {
-  return fp.label || fp.name || fp.placeholder || undefined;
+function fieldName(fp: WorkflowStepFingerprint, useName = true): string | undefined {
+  return fp.label || (useName ? fp.name : undefined) || fp.placeholder || undefined;
+}
+
+// A box's name from the page, position aside:
+//   1. its own label, accessible name or placeholder attribute;
+//   2. placeholder text its control draws itself (react-select's "Select
+//      State"), combined with the row's label when the row holds several
+//      boxes: "State and City · Select State";
+//   3. the row's visible label (pageScript.ts rowFactsOf), with which box
+//      it is when the row holds several: "Name · 2nd box".
+// useName: an opener's accessible name is often the value it shows now
+// ("Alaska"), not what the field is; it's left out for those.
+// "Gender:" / "Name *" → "Gender" / "Name".
+const trimLabel = (s: string) => s.replace(/\s*[:*]+\s*$/, '').trim();
+
+export function fieldLabel(fp: WorkflowStepFingerprint, useName = true): string | undefined {
+  const own = fieldName(fp, useName);
+  if (own && !isUselessLabel(own)) return own;
+  const row = fp.rowLabel && !isUselessLabel(fp.rowLabel) ? trimLabel(fp.rowLabel) || undefined : undefined;
+  const ph = fp.shownPlaceholder && !isUselessLabel(fp.shownPlaceholder) ? fp.shownPlaceholder : undefined;
+  const several = (fp.rowBoxes ?? 1) > 1;
+  if (ph) return row && several ? `${row} · ${ph}` : ph;
+  if (row) return several && fp.rowIndex ? `${row} · ${ordinal(fp.rowIndex)} box` : row;
+  return undefined;
 }
 
 // Labels that only restate what kind of control it is ("Input: Text",
@@ -93,23 +116,30 @@ export function labelFor(steps: DraftStep[], index: number): string {
   const step = steps[index];
   const fp = step.fingerprint;
   if (step.action !== 'click' && step.action !== 'check') {
-    const own = fieldName(fp);
-    if (own && !isUselessLabel(own)) return own;
-    return positionLabel(fp) ?? own ?? (fp.role && UNNAMED[fp.role]) ?? 'A field';
+    return fieldLabel(fp) ?? positionLabel(fp) ?? fieldName(fp) ?? (fp.role && UNNAMED[fp.role]) ?? 'A field';
   }
   if (step.choiceGroup) return step.choiceGroup.question;
-  if (fp.container) return fp.container;
-  for (let i = index - 1; i >= Math.max(0, index - 3); i--) {
-    const prev = steps[i];
-    if (prev.pageAlias !== step.pageAlias || prev.action === 'navigate') break;
-    const role = prev.fingerprint.role;
-    // Only the opener's label or placeholder: its accessible name is often
-    // the value it currently shows ("Alaska"), not what the field is.
-    const openerLabel = prev.fingerprint.label || prev.fingerprint.placeholder;
-    if ((role === 'combobox' || role === 'button' || role === 'textbox' || role === 'searchbox') && openerLabel) {
-      return openerLabel;
+  // A radio button: its own label is the value, so the row's label ("Gender").
+  if (fp.role === 'radio' && fp.rowLabel && !isUselessLabel(fp.rowLabel) && trimLabel(fp.rowLabel)) return trimLabel(fp.rowLabel);
+  if (fp.role !== 'radio') {
+    // A choice in a list takes the name of the control that opened it: the
+    // step just before (earlier picks from the same list skipped). Only
+    // that one: walking further back named demoqa's Subjects choice after
+    // an earlier box's placeholder (2026-12-09).
+    for (let i = index - 1; i >= Math.max(0, index - 6); i--) {
+      const prev = steps[i];
+      if (prev.pageAlias !== step.pageAlias || prev.action === 'navigate') break;
+      if (clicksOption(prev)) continue;
+      const role = prev.fingerprint.role;
+      const box = prev.fingerprint.tag === 'input' || prev.fingerprint.tag === 'textarea';
+      if (role === 'combobox' || role === 'button' || role === 'textbox' || role === 'searchbox' || prev.action === 'fill' || box) {
+        const opener = fieldLabel(prev.fingerprint, false);
+        if (opener) return opener;
+      }
+      break;
     }
   }
+  if (fp.container) return fp.container;
   // Radio buttons in a group share a name attribute ("color" → "Color").
   if (fp.role === 'radio' && fp.nameAttr && /[a-z]/i.test(fp.nameAttr)) {
     const words = fp.nameAttr.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_[\].]+/g, ' ').trim().toLowerCase();

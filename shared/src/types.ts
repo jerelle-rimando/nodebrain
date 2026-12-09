@@ -213,7 +213,14 @@ export interface WorkflowStepFingerprint {
   landmark?: string; // nearest enclosing landmark or dialog, e.g. 'form "Login"'
   container?: string; // name of the list or group an option sits in, e.g. 'State'
   autocomplete?: string;
-  fieldIndex?: number; // position among the page's visible fill-in fields, from 1
+  fieldIndex?: number; // position among the page's visible boxes and dropdowns (not radios or checkboxes), from 1
+  // For a box with no label of its own: the placeholder text its control
+  // draws ("Select State"), the visible label of the row it sits in, and,
+  // when that row holds several boxes, how many and which one this is.
+  shownPlaceholder?: string;
+  rowLabel?: string;
+  rowBoxes?: number;
+  rowIndex?: number;
   // A file input's own accept and multiple attributes, as recorded. The run
   // form's file picker offers those types (advisory: the site decides).
   accept?: string;

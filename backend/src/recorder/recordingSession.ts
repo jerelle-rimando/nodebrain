@@ -23,7 +23,7 @@ import { escapeForSelector } from '../replay/elementFinder';
 import { siteKeyFromUrl, siteNameFromKey, siteKeyToFolderName } from './siteIdentity';
 import { captureSiteLook, isDefaultSiteName, siteIconUrl } from './siteLook';
 import { looksGenerated, preferStable } from './stableLocator';
-import { guessName, valueRows, maybeOptional, repeatedSteps, templateLocator, templateFingerprint, fieldKeyFor, type DraftStep } from './reviewDraft';
+import { guessName, valueRows, maybeOptional, repeatedSteps, templateLocator, templateFingerprint, fieldKeyFor, fieldLabel, type DraftStep } from './reviewDraft';
 
 // One recording: the user does a task in a real browser window while
 // Playwright's recorder reports each action. No model is involved.
@@ -70,6 +70,8 @@ interface PageRecord {
     tag?: string; inputType?: string; autocomplete?: string; nameAttr?: string; testId?: string;
     label?: string; placeholder?: string; urlPath?: string; origin?: string; framePath?: string[]; title?: string;
     names?: string[]; optionLabels?: string[]; fieldIndex?: number;
+    // A box with no label of its own (pageScript.ts rowFactsOf).
+    shownPlaceholder?: string; rowLabel?: string; rowBoxes?: number; rowIndex?: number;
     stable?: string; // a locator from ids and attributes only (pageScript.ts stableSelectorOf)
     accept?: string; multiple?: boolean; // a file box's own attributes
     wrapped?: boolean; // a click on a plain box around this field, re-aimed at the field
@@ -1530,6 +1532,10 @@ export function fingerprintFromFacts(facts: SnapshotFacts, fp?: PageRecord['fp']
     ordinal: facts.ordinal,
     framePath: fp?.framePath,
     fieldIndex: typeof fp?.fieldIndex === 'number' ? fp.fieldIndex : undefined,
+    shownPlaceholder: fp?.shownPlaceholder,
+    rowLabel: fp?.rowLabel,
+    rowBoxes: typeof fp?.rowBoxes === 'number' ? fp.rowBoxes : undefined,
+    rowIndex: typeof fp?.rowIndex === 'number' ? fp.rowIndex : undefined,
   };
   for (const k of Object.keys(out) as (keyof WorkflowStepFingerprint)[]) if (out[k] === undefined) delete out[k];
   return out;
@@ -1575,7 +1581,7 @@ const CHOOSER_WORDS = /^(choose|select|browse|pick|add)( an?| your)? files?( to 
 // the page's own wording for it.
 export function uploadLabel(fp: WorkflowStepFingerprint, opener?: unknown): string {
   const by = (opener && typeof opener === 'object' ? (opener as { fingerprint?: WorkflowStepFingerprint }).fingerprint : undefined);
-  for (const raw of [fp.label, fp.name, fp.placeholder, by?.label, by?.name]) {
+  for (const raw of [fp.label, fp.name, fp.placeholder, by?.label, by?.name, fp.rowLabel, by?.rowLabel]) {
     // Chrome can add the box's state to its name: "Invoice file: No file chosen".
     const t = raw?.replace(/\s+/g, ' ').replace(/:?\s*no files? (chosen|selected)$/i, '').trim();
     if (t && !CHOOSER_WORDS.test(t) && !t.includes(WORKFLOW_VALUE_PLACEHOLDER)) return t.length > 80 ? `${t.slice(0, 77).trimEnd()}…` : t;
@@ -1612,7 +1618,7 @@ function describe(s: CapturedStep): string {
     combobox: 'a dropdown', listbox: 'a list', checkbox: 'a checkbox', radio: 'an option', switch: 'a switch',
     spinbutton: 'a number field', searchbox: 'a search box', textbox: 'a text field',
   };
-  const what = s.fingerprint.name || s.fingerprint.label || s.fingerprint.placeholder
+  const what = s.fingerprint.name || fieldLabel(s.fingerprint)
     || (s.facts.role && unnamed[s.facts.role]) || 'a field';
   const roleWord: Record<string, string> = { button: 'button', link: 'link', checkbox: 'checkbox', radio: 'option', tab: 'tab', option: 'option', menuitem: 'menu item' };
   const kind = s.facts.role ? roleWord[s.facts.role] : undefined;
@@ -1626,7 +1632,7 @@ function describe(s: CapturedStep): string {
       // inside the option was clicked): its text from the page record.
       const optionText = s.fingerprint.role === 'option' || /internal:role=option\[/.test(s.locator ?? '')
         ? s.record?.fp.names?.[s.record.fp.names.length - 1] : undefined;
-      const name = s.fingerprint.name || optionText;
+      const name = s.fingerprint.name || optionText || fieldLabel(s.fingerprint);
       const word = kind ?? (optionText ? 'option' : undefined);
       return name ? `Clicked "${name}"${word ? ` ${word}` : ''}` : 'Clicked on the page';
     }

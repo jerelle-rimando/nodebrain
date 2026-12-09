@@ -80,21 +80,140 @@ export const ELEMENT_FACTS_SOURCE = `  const clean = (s, max = 120) => (s || '')
       if (el.multiple) fp.multiple = true;
     }
     if (!isButtonLike) fp.fieldIndex = fieldIndexOf(el);
+    try { Object.assign(fp, rowFactsOf(el)); } catch {}
     try { const s = stableSelectorOf(el); if (s) fp.stable = s; } catch {}
     return fp;
   }
 
-  // Where a field sits among the page's visible fill-in fields, from 1. Pages
-  // often label fields uselessly ("Input: Text"); the position still tells
-  // two of them apart.
+  // Where a box sits among the page's boxes a person would count, from 1:
+  // boxes to type in and dropdowns. Radio buttons, checkboxes and file
+  // boxes aren't counted (demoqa's Subjects box came out "9th" because its
+  // three gender radios were). Pages often label fields uselessly ("Input:
+  // Text"); the position still tells two of them apart.
+  const UNCOUNTED = /^(hidden|submit|button|reset|image|radio|checkbox|file|range|color)$/i;
+  const counted = (f) => !UNCOUNTED.test(f.type || '') && f.getClientRects().length > 0;
   function fieldIndexOf(el) {
     try {
       if (!el.matches('input,textarea,select')) return undefined;
-      const fields = Array.from(document.querySelectorAll('input,textarea,select')).filter((f) =>
-        f === el || (!/^(hidden|submit|button|reset|image)$/i.test(f.type || '') && f.getClientRects().length > 0));
+      const fields = Array.from(document.querySelectorAll('input,textarea,select')).filter((f) => f === el || counted(f));
       const i = fields.indexOf(el);
       return i >= 0 ? i + 1 : undefined;
     } catch { return undefined; }
+  }
+
+  // ── A box's name when it has no label of its own ────────────────────
+  // The box's frame: what a person sees as the box. A plain input is its
+  // own frame; a custom dropdown's tiny input (react-select's is 2 px wide,
+  // with no border) sits in a bordered control that also draws its
+  // placeholder, its chosen value and its tags. The frame is the nearest
+  // ancestor-or-self, up to 4 levels, with a border, holding no other
+  // field. Text inside the frame is the box's own, never its name.
+  const FIELDS = 'input:not([type=hidden]),textarea,select';
+  const isBordered = (n) => {
+    const s = getComputedStyle(n);
+    return ['Top', 'Right', 'Bottom', 'Left'].filter((k) => parseFloat(s['border' + k + 'Width']) > 0 && s['border' + k + 'Style'] !== 'none').length >= 2
+      || (s.boxShadow && s.boxShadow !== 'none');
+  };
+  function frameOf(el) {
+    let n = el;
+    for (let d = 0; n && d <= 4 && n !== document.body; d++, n = n.parentElement) {
+      if (n !== el && Array.from(n.querySelectorAll(FIELDS)).some((f) => f !== el && f.getClientRects().length > 0)) break;
+      if (n.matches('label')) break;
+      if (n === el ? !/^(radio|checkbox)$/i.test(el.type || '') && isBordered(el) : isBordered(n)) return n;
+    }
+    return el;
+  }
+
+  // Text the control draws where a placeholder goes (react-select's "Select
+  // State"): an element in the frame marked as a placeholder by its class,
+  // id or a data attribute, or the box's aria-placeholder.
+  function shownPlaceholderOf(el, frame) {
+    const ap = clean(el.getAttribute('aria-placeholder'));
+    if (ap) return ap;
+    if (frame === el) return undefined;
+    for (const n of frame.querySelectorAll('*')) {
+      const marks = (typeof n.className === 'string' ? n.className : '') + ' ' + (n.id || '') + ' ' + Array.from(n.attributes).map((a) => a.name).join(' ');
+      if (/placeholder/i.test(marks) && n.getClientRects().length > 0) { const t = textOf(n); if (t && t.length <= 80) return t; }
+    }
+    return undefined;
+  }
+
+  // Labels that belong to some other box: a <label for> naming another
+  // element, or a <label> wrapping another field.
+  function labelOfOther(n, el) {
+    const lab = n.closest('label');
+    if (!lab) return false;
+    if (lab.htmlFor) return lab.htmlFor !== el.id;
+    const f = lab.querySelector(FIELDS);
+    return !!f && f !== el;
+  }
+
+  // The row's visible label: the first container around the box that holds
+  // other text, and in it the nearest text before the box. Skipped: the
+  // box's own text (inside its frame: placeholder, chosen value, tags), text
+  // inside other boxes' frames and other controls, labels that belong to
+  // other boxes, and the box's own labels. With several boxes in that
+  // container, which one this is (rowBoxes, rowIndex) goes along.
+  function outOfFlow(p, a) {
+    const r = p.getBoundingClientRect();
+    if (r.width <= 2 || r.height <= 2) return true;
+    return inPopup(p, a);
+  }
+  function inPopup(p, a) {
+    for (let n = p; n && n !== a; n = n.parentElement) {
+      const pos = getComputedStyle(n).position;
+      if (pos === 'absolute' || pos === 'fixed') return true;
+    }
+    return false;
+  }
+  const OTHER_CONTROL = 'button,select,textarea,input,option,[role=button],[role=option],[role=listbox],[role=menu],[role=combobox],script,style,noscript,template';
+  function rowFactsOf(el) {
+    if (!el.matches('input,textarea,select')) return {};
+    const frame = frameOf(el);
+    const out = {};
+    const ph = shownPlaceholderOf(el, frame);
+    if (ph) out.shownPlaceholder = ph;
+    const own = el.labels ? Array.from(el.labels) : [];
+    for (let a = frame.parentElement, d = 0; a && d < 6 && a !== document.documentElement; a = a.parentElement, d++) {
+      // Boxes in a pop-up (a calendar's month and year) aren't the row's.
+      const boxes = Array.from(a.querySelectorAll(FIELDS)).filter((f) => f === el || (counted(f) && !inPopup(f, a)));
+      if (boxes.length > 12) break; // a whole form: its text isn't this row's
+      const frames = boxes.filter((f) => f !== el).map(frameOf);
+      const walker = document.createTreeWalker(a, NodeFilter.SHOW_TEXT);
+      let before;
+      let any = false;
+      let seen = 0;
+      for (let t = walker.nextNode(); t && seen < 600; t = walker.nextNode(), seen++) {
+        const p = t.parentElement;
+        if (!p || !t.textContent.trim() || frame.contains(p) || p.closest(OTHER_CONTROL)) continue;
+        if (frames.some((f) => f.contains(p)) || own.some((l) => l.contains(p)) || labelOfOther(p, el)) continue;
+        if (!p.getClientRects().length || p.closest('[aria-live],[role=status],[role=log],[role=alert],[role=dialog],[role=grid],[role=tooltip]')) continue;
+        // Text in a pop-up the click just opened (a list, a calendar) or a
+        // screen-reader-only message ("3 results available"): drawn out of
+        // the page's flow, or in a box of a pixel or two. Measured on
+        // demoqa: react-select's message and the open calendar took the
+        // place of "Subjects" and "Date of Birth".
+        if (outOfFlow(p, a)) continue;
+        any = true;
+        if (frame.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_PRECEDING) before = t;
+      }
+      if (!any) continue;
+      if (before) {
+        // The whole block the text is in ("Mobile" + "(10 Digits)"), when
+        // that block holds no box.
+        let block = before.parentElement;
+        while (block.parentElement && block.parentElement !== a && !block.parentElement.contains(frame)
+               && !block.parentElement.querySelector(FIELDS)) block = block.parentElement;
+        const t = (!block.querySelector(FIELDS) && textOf(block)) || clean(before.textContent);
+        if (t && t.length <= 80) {
+          out.rowLabel = t;
+          const counting = boxes.filter((f) => counted(f) || f === el);
+          if (counting.length > 1) { out.rowBoxes = counting.length; out.rowIndex = counting.indexOf(el) + 1; }
+        }
+      }
+      break;
+    }
+    return out;
   }
 
   // ── A locator that doesn't depend on generated class names ───────────
