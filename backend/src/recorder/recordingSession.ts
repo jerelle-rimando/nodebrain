@@ -22,6 +22,7 @@ import { factsForRef, factsForSelector, fieldRefInside, redactSnapshot, roleAndN
 import { escapeForSelector } from '../replay/elementFinder';
 import { siteKeyFromUrl, siteNameFromKey, siteKeyToFolderName } from './siteIdentity';
 import { captureSiteLook, isDefaultSiteName, siteIconUrl } from './siteLook';
+import { looksGenerated, preferStable } from './stableLocator';
 import { guessName, valueRows, maybeOptional, repeatedSteps, templateLocator, templateFingerprint, fieldKeyFor, type DraftStep } from './reviewDraft';
 
 // One recording: the user does a task in a real browser window while
@@ -69,6 +70,7 @@ interface PageRecord {
     tag?: string; inputType?: string; autocomplete?: string; nameAttr?: string; testId?: string;
     label?: string; placeholder?: string; urlPath?: string; origin?: string; framePath?: string[]; title?: string;
     names?: string[]; optionLabels?: string[]; fieldIndex?: number;
+    stable?: string; // a locator from ids and attributes only (pageScript.ts stableSelectorOf)
     accept?: string; multiple?: boolean; // a file box's own attributes
     wrapped?: boolean; // a click on a plain box around this field, re-aimed at the field
     choiceGroup?: ChoiceGroup; // a button answering a question (pageScript.ts choiceGroupOf)
@@ -759,7 +761,7 @@ class RecordingSession {
     if (upload) return this.buildUpload(page, action, upload);
     let facts = this.factsOf(action);
     const record = await this.matchRecord(page, action, facts);
-    let locator = action.selector;
+    let locator = preferStable(action.selector, record?.fp.stable);
     let reaimed = false;
     if (action.name === 'click' && record?.fp.wrapped) {
       const field = await this.reaim(page, action, record, facts);
@@ -919,7 +921,7 @@ class RecordingSession {
     step.snapshot = action.ariaSnapshot ?? step.snapshot;
     step.ref = action.ref ?? step.ref;
     // A re-aimed click keeps the field's locator: Playwright's still names the box.
-    if (action.selector && !step.reaimed) step.locator = action.selector;
+    if (action.selector && !step.reaimed) step.locator = preferStable(action.selector, step.record?.fp.stable);
     this.refreshFacts(step, action);
     if (action.name === 'navigate' && action.url) {
       step.args = { ...step.args, url: action.url };
@@ -1072,8 +1074,9 @@ class RecordingSession {
     // Where it sits still holds when nothing better is known; what it is was the box's.
     const where: SnapshotFacts = { heading: boxFacts.heading, landmark: boxFacts.landmark, frameRef: boxFacts.frameRef };
 
-    const { tag, nameAttr, placeholder } = record.fp;
+    const { tag, nameAttr, placeholder, stable } = record.fp;
     const plain: string[] = [];
+    if (stable) plain.push(stable);
     if (nameAttr && tag && /^[a-z]+$/.test(tag)) plain.push(`${tag}[name="${escapeForSelector(nameAttr)}"]`);
     if (placeholder) plain.push(`internal:attr=[placeholder="${escapeForSelector(placeholder)}"s]`);
     let plainHit: string | undefined;

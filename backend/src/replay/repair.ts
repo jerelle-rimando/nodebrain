@@ -15,6 +15,7 @@ import {
 import { ELEMENT_FACTS_SOURCE } from '../recorder/pageScript';
 import { factsForRef, type SnapshotFacts } from '../recorder/ariaSnapshot';
 import { fingerprintFromFacts, listRecordings, type PageElementFacts } from '../recorder/recordingSession';
+import { preferStable } from '../recorder/stableLocator';
 import { templateLocator, templateFingerprint } from '../recorder/reviewDraft';
 import { launchBrowser, closeBrowser, BrowserNotFoundError, type LaunchedBrowser } from '../recorder/browserLauncher';
 import { siteKeyToFolderName } from '../recorder/siteIdentity';
@@ -602,12 +603,15 @@ class PickSession {
     if (!facts.fits) return { problem: misfitProblem(this.step) };
     const aria = await this.ariaFacts(picked);
     let fingerprint = fingerprintFromFacts(aria, facts.fp);
-    let locator = selector;
+    // Playwright's selector leaning on generated class names (css-13cymwt-
+    // control) finds a different element once the page's state changes; the
+    // one built from ids and attributes is used instead (stableLocator.ts).
+    let locator = preferStable(selector, facts.fp.stable) ?? selector;
 
     // A step whose value is its choice ("Ohio") keeps the value as a slot.
     if (this.step.valueTarget === 'locator') {
       if (this.value === undefined) return { problem: 'NodeBrain doesn’t know which choice this run was making, so it can’t fix this step here.' };
-      const template = templateLocator(selector, this.value);
+      const template = templateLocator(locator, this.value);
       if (!template) return { problem: `Click the choice that says "${this.value}".` };
       locator = this.value !== this.recordedValue ? template.replace(NTH, '') : template;
       fingerprint = templateFingerprint(fingerprint, this.value);

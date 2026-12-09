@@ -80,6 +80,7 @@ export const ELEMENT_FACTS_SOURCE = `  const clean = (s, max = 120) => (s || '')
       if (el.multiple) fp.multiple = true;
     }
     if (!isButtonLike) fp.fieldIndex = fieldIndexOf(el);
+    try { const s = stableSelectorOf(el); if (s) fp.stable = s; } catch {}
     return fp;
   }
 
@@ -94,6 +95,48 @@ export const ELEMENT_FACTS_SOURCE = `  const clean = (s, max = 120) => (s || '')
       const i = fields.indexOf(el);
       return i >= 0 ? i + 1 : undefined;
     } catch { return undefined; }
+  }
+
+  // ── A locator that doesn't depend on generated class names ───────────
+  // CSS-in-JS libraries name classes after a hash of the style, so the
+  // class changes when the state does (demoqa's react-select: css-t3ipsp-
+  // control when focused, css-13cymwt-control when not), and every
+  // dropdown in the same state shares it. Playwright's selector generator
+  // falls back on such classes when an element has nothing better. This is
+  // the locator NodeBrain uses instead (recordingSession.ts): built only
+  // from ids, test ids, name attributes and tag positions under the nearest
+  // ancestor that has one of those; unique on the page when made.
+  const LIB_ID = /^(react-select|downshift|headlessui|radix|mui|rc[-_]|select2|ember|ext-gen|yui|ui-id|aria-|cdk-|mat-|:r|\\u00ab)/i;
+  const hashy = (s) => s.split(/[-_]+/).some((seg) => seg.length >= 5 && /[0-9]/.test(seg) && /[a-z]/i.test(seg));
+  const stableId = (id) => !!id && id.length <= 60 && !LIB_ID.test(id) && !hashy(id) && !/^[0-9]/.test(id) && !/[0-9]{4,}/.test(id);
+  const TEST_ATTRS = ['data-testid', 'data-test-id', 'data-test', 'data-qa', 'data-cy'];
+  function selfSelectorOf(n) {
+    const tag = n.tagName.toLowerCase();
+    if (stableId(n.id)) return '#' + CSS.escape(n.id);
+    for (const a of TEST_ATTRS) { const v = n.getAttribute(a); if (v && !hashy(v)) return tag + '[' + a + '=' + JSON.stringify(v) + ']'; }
+    const nm = n.getAttribute('name');
+    if (nm && /^(input|select|textarea|button)$/.test(tag) && !hashy(nm)) return tag + '[name=' + JSON.stringify(nm) + ']';
+    return undefined;
+  }
+  function stableSelectorOf(el) {
+    const only = (sel) => { try { const all = document.querySelectorAll(sel); return all.length === 1 && all[0] === el; } catch { return false; } };
+    const own = selfSelectorOf(el);
+    if (own && only(own)) return own;
+    for (let a = el.parentElement, d = 0; a && d < 8 && a !== document.body; a = a.parentElement, d++) {
+      const anchor = selfSelectorOf(a);
+      if (!anchor) continue;
+      const tag = el.tagName.toLowerCase();
+      const typed = tag === 'input' ? tag + '[type=' + JSON.stringify((el.getAttribute('type') || 'text').toLowerCase()) + ']' : tag;
+      for (const sel of [anchor + ' ' + tag, anchor + ' ' + typed]) if (only(sel)) return sel;
+      const chain = [];
+      for (let n = el; n && n !== a; n = n.parentElement) {
+        const same = Array.from(n.parentElement.children).filter((c) => c.tagName === n.tagName);
+        chain.unshift(n.tagName.toLowerCase() + (same.length > 1 ? ':nth-of-type(' + (same.indexOf(n) + 1) + ')' : ''));
+      }
+      const sel = anchor + ' > ' + chain.join(' > ');
+      return only(sel) ? sel : undefined;
+    }
+    return undefined;
   }
 
 `;
@@ -148,6 +191,35 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
     } catch { return null; }
   }
 
+  // A click inside a custom dropdown's control, on the part around its text
+  // box (react-select's value area, its placeholder, its chosen value): the
+  // click is about the box. Saved as a click on the box, it's found by the
+  // box's own locator, and a replay reads whether the list is open from the
+  // box's aria-expanded, not from whichever dropdown has focus. Only a
+  // control holding exactly one box that offers a list (role=combobox, or
+  // aria-autocomplete / aria-haspopup=listbox), and not a click on a part
+  // hidden from assistive tech (the clear and arrow buttons are drawn
+  // that way: clearing isn't opening) or on a chosen tag's remove button.
+  const OFFERS_LIST = (f) => f.matches('input,textarea') && (f.getAttribute('role') === 'combobox'
+    || /^(list|both)$/i.test(f.getAttribute('aria-autocomplete') || '') || f.getAttribute('aria-haspopup') === 'listbox');
+  function comboboxInside(raw, el) {
+    try {
+      if (el.matches('input,textarea,select,button,a,label,[role=button],[role=option],[role=link]')) return null;
+      if (raw.closest('[aria-hidden=true]')) return null;
+      for (let a = el, d = 0; a && d < 5 && a !== document.body; a = a.parentElement, d++) {
+        const fields = Array.from(a.querySelectorAll('input:not([type=hidden]),textarea,select,button'))
+          .filter((f) => f.getClientRects().length > 0 || f.matches('input:disabled'));
+        if (!fields.length) continue;
+        if (fields.length > 1 || !OFFERS_LIST(fields[0])) return null;
+        // A section that happens to hold one such box isn't its control.
+        if (a.getBoundingClientRect().height > 100) return null;
+        return fields[0];
+      }
+    } catch {}
+    return null;
+  }
+
+  // ── A box whose text the page changed on its own ─────────────────────
   // ── Pop-ups and banners: when each appeared ───────────────────────────
   // A cookie banner or "what's new" box shows up on its own; a confirm
   // dialog shows up because the person just clicked something. Which one a
@@ -295,7 +367,7 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
     let el = kind === 'click' ? interactive(raw) : raw;
     let wrapped = false;
     if (kind === 'click') {
-      const inner = fieldInside(el);
+      const inner = fieldInside(el) || comboboxInside(raw, el);
       if (inner) { el = inner; wrapped = true; }
     }
     try {
