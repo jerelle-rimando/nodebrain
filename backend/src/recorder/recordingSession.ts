@@ -23,7 +23,10 @@ import { escapeForSelector } from '../replay/elementFinder';
 import { siteKeyFromUrl, siteNameFromKey, siteKeyToFolderName } from './siteIdentity';
 import { captureSiteLook, isDefaultSiteName, siteIconUrl } from './siteLook';
 import { looksGenerated, preferStable } from './stableLocator';
-import { guessName, valueRows, maybeOptional, repeatedSteps, templateLocator, templateFingerprint, fieldKeyFor, fieldLabel, type DraftStep } from './reviewDraft';
+import { formatsOf, orderOf } from '../workflows/dateFormat';
+import {
+  guessName, valueRows, maybeOptional, repeatedSteps, templateLocator, templateFingerprint, fieldKeyFor, fieldLabel, type DraftStep,
+} from './reviewDraft';
 
 // One recording: the user does a task in a real browser window while
 // Playwright's recorder reports each action. No model is involved.
@@ -91,6 +94,13 @@ export interface LayerFacts {
   unasked: boolean; consent: boolean; vendor: boolean; promo: boolean; dismissWord: boolean;
   // Page-clock times of the person's actions that made it look asked for.
   askedAt?: number[];
+}
+
+interface BoxChange {
+  page: Page; docId: string; elementId: number;
+  ts: number; // the page's clock, when the change was seen (polled every 200 ms)
+  before: string; value: string;
+  takesTyping: boolean; // not read-only, disabled or inputmode=none
 }
 
 interface CapturedStep {
@@ -241,6 +251,12 @@ class RecordingSession {
   // Repeated steps the person chose to leave out (reviewDraft.ts repeatedSteps).
   private droppedKeys = new Set<string>();
   private settled = new Map<string, { page: Page; raw: string; value: string }>();
+  // Boxes whose text the page changed on its own (pageScript.ts watchBox):
+  // a date picker writing the clicked day. See foldCalendars.
+  private boxChanges: BoxChange[] = [];
+  // Dates picked on a calendar whose box doesn't take typing: kept as the
+  // calendar clicks, and said so on the review screen.
+  private calendarKept: Array<{ step: CapturedStep; value: string }> = [];
   private aliases = new Map<Page, string>();
   private queue: Promise<void> = Promise.resolve();
   private finishing?: Promise<void>;
@@ -417,6 +433,13 @@ class RecordingSession {
       case 'settled':
         if (this.accepting()) this.enqueue(async () => this.onSettled(page, m));
         return undefined;
+      case 'boxChanged':
+        if (this.accepting() && typeof m.docId === 'string' && typeof m.elementId === 'number' && typeof m.value === 'string'
+            && typeof m.before === 'string' && typeof m.ts === 'number') {
+          this.boxChanges.push({ page, docId: m.docId, elementId: m.elementId, ts: m.ts, before: m.before, value: m.value, takesTyping: m.takesTyping === true });
+          if (this.boxChanges.length > 100) this.boxChanges.shift();
+        }
+        return undefined;
       case 'event': {
         if (!this.accepting()) return undefined;
         const kind = m.kind;
@@ -462,6 +485,11 @@ class RecordingSession {
         case 'setInputFiles': return t === 'file';
         case 'check': case 'uncheck': return r.fp.tag !== 'input' || t === 'checkbox' || t === 'radio';
         case 'press': return r.key === action.key;
+        // Playwright never reports a click on a native dropdown (it reports
+        // the choice), but Chrome fires one after a choice is made in it.
+        // Left over, it was paired with the next real click, which then got
+        // the dropdown's time and was folded into a calendar (2026-12-09).
+        case 'click': return r.fp.tag !== 'select';
         default: return true;
       }
     };
@@ -1105,6 +1133,55 @@ class RecordingSession {
     return { facts, locator: plainHit };
   }
 
+  // A date picked on a calendar: a click on a box, then clicks (and
+  // dropdown choices, for the month and year) in its calendar, and the page
+  // wrote a date into the box. Saved as those clicks, the date could never
+  // change between runs, and a spreadsheet's date column would have nothing
+  // to fill (demoqa's Date of Birth: a click on the box, the year, the
+  // month, then the day). So when the box takes typing, the click on it and
+  // the calendar steps become one step that types the date, in the format
+  // the box showed (dateFormat.ts). When it doesn't, the clicks stay and the
+  // review screen says so.
+  //
+  // The calendar steps are the ones after the click on the box up to the
+  // change, all on the same page: clicks, dropdown choices and key presses,
+  // none that typed, opened a page or attached a file, and none typing in
+  // the box itself (a box the page formatted after typing isn't a calendar).
+  private foldCalendars(): void {
+    for (const ch of this.boxChanges) {
+      if (ch.before === ch.value || !formatsOf(ch.value)) continue;
+      const alias = this.aliasOf(ch.page);
+      const isBox = (st: CapturedStep) => !!st.record && st.record.page === ch.page && st.record.docId === ch.docId && st.record.elementId === ch.elementId;
+      let open = -1;
+      for (let i = this.steps.length - 1; i >= 0; i--) {
+        const st = this.steps[i];
+        if (st.eventTs > ch.ts) continue;
+        if (isBox(st) && st.action === 'click') { open = i; break; }
+        if (isBox(st)) break; // typed into it since: not a calendar
+      }
+      if (open < 0) continue;
+      let last = open;
+      for (let j = open + 1; j < this.steps.length && this.steps[j].eventTs <= ch.ts; j++) {
+        const st = this.steps[j];
+        const leaves = st.signals.some((g) => g.name === 'navigation' || g.name === 'popup');
+        if (st.pageAlias !== alias || !['click', 'select', 'press'].includes(st.action) || leaves || isBox(st)) { last = -1; break; }
+        last = j;
+      }
+      if (last <= open) continue;
+      const opener = this.steps[open];
+      if (!ch.takesTyping) {
+        this.calendarKept.push({ step: opener, value: ch.value });
+        continue;
+      }
+      const dated: CapturedStep = {
+        ...opener, action: 'fill', recorderName: 'fill', value: ch.value, typed: ch.value,
+        args: { date: { formats: formatsOf(ch.value), calendar: true } }, signals: [], picked: false,
+      };
+      const folded = this.steps.splice(open, last - open + 1, dated).length;
+      console.log(`[recorder] a date picked on a calendar: ${folded} steps saved as one date step`);
+    }
+  }
+
   private pushCount(): void {
     const n = this.stepCount();
     const context = this.launched?.context;
@@ -1139,6 +1216,7 @@ class RecordingSession {
         this.endedAt = Date.now();
         this.forgetSecrets();
       } else {
+        this.foldCalendars();
         this.draft = this.buildDraft();
         this.state = 'review';
       }
@@ -1234,6 +1312,7 @@ class RecordingSession {
       // Only a time the page itself gave: a step with no page record has a
       // made-up one (see onAction), which says nothing about a pause.
       eventTs: s.record ? s.eventTs : undefined,
+      dateFormats: dateFormatsOf(s),
     }));
   }
 
@@ -1246,6 +1325,10 @@ class RecordingSession {
       values: valueRows(steps),
       maybeOptional: maybeOptional(steps),
       repeats: repeatedSteps(steps),
+      calendarDates: this.calendarKept.flatMap(({ step, value }) => {
+        const i = this.steps.indexOf(step);
+        return i < 0 ? [] : [{ stepKey: steps[i].stepKey, label: fieldLabel(steps[i].fingerprint) ?? 'A date', value }];
+      }),
       uploads: this.steps.flatMap((s, i) => (s.action === 'upload'
         ? [{ stepKey: steps[i].stepKey, label: uploadLabel(s.fingerprint, s.args.opener), fileName: (s.args.fileNames as string[] | undefined)?.[0] }]
         : [])),
@@ -1281,6 +1364,16 @@ class RecordingSession {
         throw new RecordingError(`"${row.value}" can't be kept secret.`);
       }
       choices.set(c.stepKey, c);
+    }
+    // A date that changes between runs is typed the way the site writes
+    // dates. When the recorded one didn't show whether that's day or month
+    // first, the person said which; NodeBrain never guesses.
+    for (const row of this.draft.values) {
+      const c = choices.get(row.stepKey);
+      const mode = c?.mode ?? row.defaultMode;
+      if (row.date && row.date.formats.length > 1 && mode === 'changes' && c?.dateOrder !== 'day' && c?.dateOrder !== 'month') {
+        throw new RecordingError(`Say whether this site writes the day or the month first in "${row.label}".`);
+      }
     }
     const listed = new Set(this.draft.maybeOptional.map((m) => m.stepKey));
     for (const key of req.optional ?? []) {
@@ -1491,7 +1584,15 @@ class RecordingSession {
             const args = choice.secret ? { matchBy: s.args.matchBy === 'label' ? 'label' : 'value' } : s.args;
             return { ...input, ...source, valueTarget: 'option', args };
           }
-          return { ...input, ...source, valueTarget: 'text' };
+          // A date typed the way the site writes dates (replayEngine rewrites
+          // the run's date into this format). Only for one that changes.
+          // calendar: the box opens a calendar (it was picked on one when
+          // recording); the run closes it after typing.
+          const { date: recorded, ...args } = s.args;
+          const format = fieldId && row.date ? dateFormatFor(row.date.formats, choice.dateOrder) : undefined;
+          const calendar = (recorded as { calendar?: unknown } | undefined)?.calendar === true;
+          const date = { ...(format ? { format } : {}), ...(calendar ? { calendar: true } : {}) };
+          return { ...input, ...source, valueTarget: 'text', args: Object.keys(date).length ? { ...args, date } : args };
         });
 
         // A repeat the person chose to leave out isn't saved. The others keep
@@ -1591,6 +1692,25 @@ export function uploadLabel(fp: WorkflowStepFingerprint, opener?: unknown): stri
     if (t && !CHOOSER_WORDS.test(t) && !t.includes(WORKFLOW_VALUE_PLACEHOLDER)) return t.length > 80 ? `${t.slice(0, 77).trimEnd()}…` : t;
   }
   return UPLOAD_FALLBACK_LABEL;
+}
+
+function dateFormatFor(formats: string[], order: 'day' | 'month' | undefined): string | undefined {
+  if (formats.length === 1) return formats[0];
+  return order ? formats.find((f) => orderOf(f) === order) : undefined;
+}
+
+// The formats a typed or calendar-picked date was written in (dateFormat.ts
+// formatsOf): two when the shown date doesn't settle whether the day or the
+// month comes first. Only for a box someone types a line of text or a date
+// into, and only when its whole text is a date.
+function dateFormatsOf(s: CapturedStep): string[] | undefined {
+  if (s.action !== 'fill' || s.usesSavedLogin) return undefined;
+  const folded = (s.args.date as { formats?: unknown } | undefined)?.formats;
+  if (Array.isArray(folded) && folded.every((x) => typeof x === 'string')) return folded as string[];
+  if (!s.value || s.fingerprint.tag === 'textarea') return undefined;
+  const type = s.fingerprint.inputType;
+  if (type && !['text', 'date', 'search'].includes(type)) return undefined;
+  return formatsOf(s.value) ?? undefined;
 }
 
 function fallbackName(): string {

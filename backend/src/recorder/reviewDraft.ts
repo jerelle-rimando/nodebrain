@@ -3,6 +3,7 @@ import {
   type MaybeOptionalStep, type RecordedValue, type RecordedValueKind, type RepeatedSteps, type WorkflowStepAction,
   type WorkflowStepFingerprint,
 } from '../../shared-types';
+import { exampleOf } from '../workflows/dateFormat';
 
 // Pure helpers for the review screen: which recorded steps carry a value the
 // person chose, what each defaults to, and a name guess. No model involved:
@@ -29,6 +30,7 @@ export interface DraftStep {
   navigates?: boolean; // the click opened another page or a pop-up window
   description?: string; // 'Clicked "Close Layer"'
   eventTs?: number; // when the person did it (the page's clock, ms)
+  dateFormats?: string[]; // a date: the format(s) it was written in (recordingSession.ts dateFormatsOf)
 }
 
 // Clicking one of these picks a value ("Texas" in a list, "LLC" among
@@ -245,6 +247,7 @@ export function valueRows(steps: DraftStep[]): RecordedValue[] {
     const kind = valueKindOf(step);
     if (!kind) return;
     const value = kind === 'option-click' ? step.fingerprint.name!.trim() : (step.value ?? '');
+    const formats = kind === 'text' ? step.dateFormats : undefined;
     rows.push({
       stepKey: step.stepKey,
       kind,
@@ -253,6 +256,7 @@ export function valueRows(steps: DraftStep[]): RecordedValue[] {
       defaultMode: kind === 'text' ? 'changes' : 'fixed',
       canChange: kind !== 'option-click' || templateLocator(step.locator, step.fingerprint.name!) !== null,
       ...(step.choiceGroup ? { choices: step.choiceGroup.options } : {}),
+      ...(formats?.length ? { date: { formats, examples: formats.map(exampleOf) } } : {}),
     });
   });
   return rows;

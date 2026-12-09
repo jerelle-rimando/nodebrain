@@ -22,6 +22,7 @@ import { requestTakeControl } from '../browser/takeControl';
 import { fillTemplate, findElement, SETTLED_MS } from './elementFinder';
 import { trackActivity } from './pageActivity';
 import { controlShows, isTypeahead, offers, readBack, sameValue, waitForList, LIST_STILL_MS } from './typeahead';
+import { rewriteDate } from '../workflows/dateFormat';
 import { fieldLabel } from '../recorder/reviewDraft';
 import { describeErrors, lastingNewErrors, readPageErrors, type PageError } from './pageErrors';
 import { takeFinalPicture } from './finalPicture';
@@ -955,6 +956,22 @@ class Replay {
         && resolved.value !== undefined && resolved.recordedValue !== undefined && sameValue(resolved.value, resolved.recordedValue)) {
       resolved = { ...resolved, value: search };
     }
+    // A date typed the way the site writes dates (recordingSession.ts
+    // foldCalendars): the run's date, written however the person likes,
+    // rewritten into the format the box showed when recorded. A date
+    // NodeBrain can't read, or one that could be read two ways, stops the
+    // run before anything is typed; pointing at the box wouldn't help.
+    const dateFormat = (step.args.date as { format?: unknown } | undefined)?.format;
+    if (step.action === 'fill' && typeof dateFormat === 'string' && resolved.value !== undefined && resolved.value.trim() !== '') {
+      const dated = rewriteDate(resolved.value, dateFormat);
+      if (!dated.ok) {
+        const where = this.describeTarget(step, undefined);
+        return this.stop(step, started, 'needs_attention', resolved.shownOnPage
+          ? `The date you gave for ${where} isn't one NodeBrain can read. Write it like 2001-03-15.`
+          : `${dated.why} It's for ${where}.`);
+      }
+      resolved = { ...resolved, value: dated.text };
+    }
     const what = this.describeTarget(step, resolved.value);
 
     if (step.args.picksTyped && step.action === 'click') {
@@ -1085,6 +1102,9 @@ class Replay {
     try {
       const problem = await this.perform(page, found.locator, step, resolved.value, what);
       if (problem) return this.stop(step, started, 'needs_attention', problem, true);
+      if (step.action === 'fill' && (step.args.date as { calendar?: unknown } | undefined)?.calendar === true) {
+        await this.closeCalendar(found.locator, step);
+      }
       if (step.action === 'fill') {
         const wrong = await this.checkFill(found.locator, step, resolved, what);
         if (this.closedOrStopped()) return this.stopped(step, started);
@@ -1289,6 +1309,22 @@ class Replay {
     if (secret) return `After typing into ${what}, it doesn't show the value you gave.${tail}`;
     const now = r.shown === null || r.shown.trim() === '' ? "it's empty" : `it shows "${r.shown}"`;
     return `After typing "${value}" into ${what}, ${now}.${tail}`;
+  }
+
+  // A date typed into a box that opens a calendar: the calendar stays open
+  // after typing, and can cover what the next step clicks (demoqa's covered
+  // the Subjects box: "something on the page is covering it", 2026-12-09).
+  // When recording, clicking the day closed it. Escape in the box closes it
+  // and keeps the typed date on react-datepicker (measured; Enter and Tab
+  // also did, but Enter can send a form). Not inside a dialog, where Escape
+  // would close the dialog instead. The read-back that follows still checks
+  // the box shows the date, so a picker that dropped it on Escape stops the run.
+  private async closeCalendar(el: Locator, step: WorkflowStep): Promise<void> {
+    const inDialog = await el.evaluate((e: any) => !!e.closest('dialog,[role=dialog],[role=alertdialog],[aria-modal=true]'), undefined, { timeout: 500 })
+      .catch(() => true);
+    if (inDialog) return;
+    await el.press('Escape', { timeout: 2_000 }).catch(() => {});
+    console.log(`[replay] ${this.run.id} ${step.stepKey}: closed the date box's calendar with Escape`);
   }
 
   // Whether this step picks from the typeahead the steps before it used, and

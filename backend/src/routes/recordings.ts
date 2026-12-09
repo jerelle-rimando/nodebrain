@@ -71,6 +71,7 @@ const saveSchema = z.object({
     stepKey: z.string().min(1).max(20),
     mode: z.enum(['changes', 'fixed']),
     secret: z.boolean(),
+    dateOrder: z.enum(['day', 'month']).optional(),
   })).max(500),
   optional: z.array(z.string().min(1).max(20)).max(500).optional(),
   // Repeats to leave out. Must be listed here: zod drops unknown keys, and a

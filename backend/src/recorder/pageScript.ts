@@ -339,6 +339,33 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
   }
 
   // ── A box whose text the page changed on its own ─────────────────────
+  // A date picker writes the date into its box when a day is clicked on its
+  // calendar; nothing is typed, so no input event. Boxes the person
+  // clicked are watched (the last 8), and a change that didn't come from
+  // their typing is reported with whether the box takes typing. NodeBrain
+  // folds the calendar clicks into one date step (recordingSession.ts
+  // foldCalendars). Never a password box.
+  const watched = new Map();
+  function watchBox(el) {
+    if ((el.type || '').toLowerCase() === 'password' || typeof el.value !== 'string') return;
+    watched.delete(el);
+    watched.set(el, el.value);
+    while (watched.size > 8) watched.delete(watched.keys().next().value);
+  }
+  setInterval(() => {
+    for (const [el, last] of watched) {
+      if (!el.isConnected) { watched.delete(el); continue; }
+      const now = el.value;
+      if (now === last) continue;
+      watched.set(el, now);
+      try {
+        send({ type: 'boxChanged', docId, elementId: idOf(el), ts: Date.now(), before: last, value: now,
+               takesTyping: !el.readOnly && !el.disabled && (el.getAttribute('inputmode') || '').toLowerCase() !== 'none'
+                 && el.getAttribute('aria-readonly') !== 'true' });
+      } catch {}
+    }
+  }, 200);
+
   // ── Pop-ups and banners: when each appeared ───────────────────────────
   // A cookie banner or "what's new" box shows up on its own; a confirm
   // dialog shows up because the person just clicked something. Which one a
@@ -488,6 +515,7 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
     if (kind === 'click') {
       const inner = fieldInside(el) || comboboxInside(raw, el);
       if (inner) { el = inner; wrapped = true; }
+      if (el.matches(TEXT_FIELD)) watchBox(el);
     }
     try {
       const fp = fingerprint(el);
@@ -551,6 +579,7 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
     const raw = el.value;
     rawSeen.set(el, raw);
     pickedSinceTyping.delete(el);
+    if (watched.has(el)) watched.set(el, raw);
     setTimeout(() => { if (rawSeen.get(el) === raw) settledValue(el, raw); }, 60);
   }
 

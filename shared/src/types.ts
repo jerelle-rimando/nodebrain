@@ -399,6 +399,15 @@ export interface RecordingDraft {
   maybeOptional: MaybeOptionalStep[]; // clicks that put away a pop-up or banner nobody asked for
   repeats: RepeatedSteps[]; // steps done twice in a row with the page unchanged in between
   uploads?: RecordedUpload[]; // files attached: each run asks for the file
+  // Dates picked on a calendar whose box doesn't take typing: saved as the
+  // calendar clicks, so every run picks the same date.
+  calendarDates?: CalendarDateNote[];
+}
+
+export interface CalendarDateNote {
+  stepKey: string; // the click that opened the calendar
+  label: string;
+  value: string; // the date the box showed
 }
 
 // A file the person attached while recording. It can't be "always this"
@@ -444,12 +453,17 @@ export interface RecordedValue {
   defaultMode: RecordedValueMode; // typed text: changes; choices: fixed
   canChange: boolean; // false when the step can't take a different value at run time
   choices?: string[]; // a question's buttons (Yes / No): what else it could be
+  // A date. formats: how the site wrote it ("DD/MM/YYYY"); two when the
+  // recorded date doesn't settle whether the day or the month comes first,
+  // and the review screen asks. examples: each format applied to 15 March 2001.
+  date?: { formats: string[]; examples: string[] };
 }
 
 export interface RecordedValueChoice {
   stepKey: string;
   mode: RecordedValueMode;
   secret: boolean;
+  dateOrder?: 'day' | 'month'; // which comes first in the site's dates, when the recording didn't show it
 }
 
 export interface SaveRecordingRequest {
@@ -534,6 +548,8 @@ export interface RunFormField {
   // set for secret fields: those are never stored or sent back.
   previousValue?: string;
   choices?: string[]; // a question's buttons when recorded (Yes / No)
+  // A date field: 15 March 2001 written the way the site writes dates.
+  dateExample?: string;
   // File fields: the page's accept attribute (the picker's filter) and
   // whether it takes several files. Never set for other kinds.
   accept?: string;

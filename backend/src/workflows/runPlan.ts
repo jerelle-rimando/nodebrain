@@ -8,6 +8,7 @@ import {
 } from '../db/workflowRepository';
 import { signInBlocks } from '../replay/replayEngine';
 import { uploadLabel } from '../recorder/recordingSession';
+import { exampleOf } from './dateFormat';
 
 // The run form's view of a workflow: its inputs and its steps in plain
 // words, grouped into phases. Everything comes from the saved steps; no
@@ -48,10 +49,16 @@ export function buildRunForm(workflowId: string): RunForm | null {
 }
 
 // A file input's accept and multiple, from the upload step that uses it in
-// the current version (as the page had them when recorded).
-export function fileFieldFacts(workflowId: string): Map<string, { accept?: string; multiple?: boolean }> {
-  const out = new Map<string, { accept?: string; multiple?: boolean }>();
+// the current version (as the page had them when recorded); a date input's
+// example, from the step that types it in the site's format.
+export function fileFieldFacts(workflowId: string): Map<string, { accept?: string; multiple?: boolean; dateExample?: string }> {
+  const out = new Map<string, { accept?: string; multiple?: boolean; dateExample?: string }>();
   for (const s of getCurrentSteps(workflowId)) {
+    const format = (s.args.date as { format?: unknown } | undefined)?.format;
+    if (s.action === 'fill' && s.fieldId && typeof format === 'string' && !out.has(s.fieldId)) {
+      out.set(s.fieldId, { dateExample: exampleOf(format) });
+      continue;
+    }
     if (s.action !== 'upload' || !s.fieldId || out.has(s.fieldId)) continue;
     out.set(s.fieldId, {
       ...(s.fingerprint.accept ? { accept: s.fingerprint.accept } : {}),

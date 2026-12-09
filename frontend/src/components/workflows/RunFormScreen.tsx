@@ -229,7 +229,8 @@ function FieldRow({ field, value, onChange, onFocus, onBlur, inputRef }: {
         list={field.choices?.length ? `${id}-choices` : undefined}
         placeholder={field.secret ? 'Kept secret — type it each time'
           : field.choices?.length ? `One of: ${field.choices.join(', ')}`
-            : field.kind === 'option' ? 'The choice exactly as the site shows it' : undefined}
+            : field.kind === 'option' ? 'The choice exactly as the site shows it'
+              : field.dateExample ? `A date, like ${field.dateExample} or 2001-03-15` : undefined}
         className="w-full bg-brain-bg border border-brain-border rounded-lg px-3 py-2 text-sm text-brain-text placeholder-brain-text-muted focus:outline-none focus:border-brain-accent transition-colors"
       />
       {/* A question's buttons, offered as you type (the value must be one of them). */}

@@ -18,7 +18,14 @@ export function RecordingReview() {
 interface RowChoice {
   mode: RecordedValueMode;
   secret: boolean;
+  dateOrder?: 'day' | 'month';
 }
+
+// A date whose recorded text didn't show whether the site writes the day or
+// the month first (03/12/2001), and that will change between runs: the
+// person has to say which before saving. NodeBrain never guesses.
+const needsOrder = (v: RecordedValue, c: RowChoice | undefined) =>
+  (v.date?.formats.length ?? 0) > 1 && c?.mode === 'changes' && !c.dateOrder;
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -50,9 +57,10 @@ function ReviewDialog({ status }: { status: RecordingStatus }) {
   // Every file attached is asked for on each run (it can't be "always this").
   const uploads = draft.uploads ?? [];
   const changingCount = draft.values.filter((v) => choices[v.stepKey]?.mode === 'changes').length + uploads.length;
+  const orderMissing = draft.values.some((v) => needsOrder(v, choices[v.stepKey]));
 
   async function save() {
-    if (!trimmedName || busy) return;
+    if (!trimmedName || busy || orderMissing) return;
     setBusy('save');
     setError(null);
     try {
@@ -150,6 +158,11 @@ function ReviewDialog({ status }: { status: RecordingStatus }) {
                 <p className="text-xs text-brain-text-muted mt-2">
                   Hidden entries are encrypted and never shown again. Good for confidential details.
                 </p>
+                {(draft.calendarDates ?? []).map((d) => (
+                  <p key={d.stepKey} className="text-xs text-brain-text-dim mt-2">
+                    {d.label}: {d.value} was picked on a calendar, and that box doesn’t take typing, so it’s saved as those calendar clicks. Every run picks this same date.
+                  </p>
+                ))}
               </>
             )}
           </div>
@@ -274,7 +287,8 @@ function ReviewDialog({ status }: { status: RecordingStatus }) {
           <button
             type="button"
             onClick={save}
-            disabled={busy !== null || !trimmedName}
+            disabled={busy !== null || !trimmedName || orderMissing}
+            title={orderMissing ? 'Say which comes first in this site’s dates.' : undefined}
             className="px-4 py-2 text-sm bg-brain-accent hover:bg-brain-accent-dim disabled:opacity-40 text-white rounded-lg transition-colors"
           >
             {busy === 'save' ? 'Saving…' : 'Save workflow'}
@@ -295,7 +309,8 @@ function ValueRow({ value, choice, onChange }: {
   const locked = value.kind === 'option-click' && !value.canChange;
   const shown = readable(value.value);
   return (
-    <li className="flex items-center gap-3 rounded-lg border border-brain-border bg-brain-bg px-3 py-2.5">
+    <li className="rounded-lg border border-brain-border bg-brain-bg px-3 py-2.5">
+      <div className="flex items-center gap-3">
       <div className="min-w-0 flex-1">
         {!value.value ? (
           <p className="text-sm italic text-brain-text-dim">Left empty</p>
@@ -306,6 +321,7 @@ function ValueRow({ value, choice, onChange }: {
         )}
         <p className="text-xs text-brain-text-dim truncate" title={value.label}>
           {value.label}
+          {value.date?.formats.length === 1 && <span className="text-brain-text-muted"> · a date, typed like {value.date.examples[0]}</span>}
           {/* Typing, then clicking a choice the box offered: one value, the choice. */}
           {value.kind === 'typeahead' && <span className="text-brain-text-muted"> · typed, then picked from its list</span>}
           {/* A question's buttons: say what else it could be, so Changes reads as a real option. */}
@@ -354,7 +370,39 @@ function ValueRow({ value, choice, onChange }: {
         </span>
         Hide
       </button>
+      </div>
+      {value.date && value.date.formats.length > 1 && choice.mode === 'changes' && (
+        <DateOrder value={value} order={choice.dateOrder} onChange={(dateOrder) => onChange({ dateOrder })} />
+      )}
     </li>
+  );
+}
+
+// "03/12/2001" could be 3 December or 12 March. Each run's date is typed the
+// way the site writes dates, so the person says which way that is. The
+// first format is the day-first one (backend dateFormat.ts formatsOf).
+function DateOrder({ value, order, onChange }: {
+  value: RecordedValue;
+  order: 'day' | 'month' | undefined;
+  onChange: (order: 'day' | 'month') => void;
+}) {
+  const [dayFirst, monthFirst] = value.date!.examples;
+  return (
+    <div className="mt-2 border-t border-brain-border pt-2">
+      <p className="text-xs text-brain-text">
+        Does this site write the day or the month first? From “{value.value}” NodeBrain can’t tell.
+      </p>
+      <div role="radiogroup" aria-label={`${value.label}: day or month first?`} className="mt-1.5 flex flex-wrap gap-2 text-xs">
+        {([['day', `Day first, like ${dayFirst} for 15 March 2001`], ['month', `Month first, like ${monthFirst} for 15 March 2001`]] as const).map(([o, text]) => (
+          <button key={o} type="button" role="radio" aria-checked={order === o} onClick={() => onChange(o)}
+            className={`px-2.5 py-1 rounded-md border transition-colors ${
+              order === o ? 'border-brain-accent bg-brain-accent/20 text-brain-accent' : 'border-brain-border text-brain-text-dim hover:text-brain-text'
+            }`}>
+            {text}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
