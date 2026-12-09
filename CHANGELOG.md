@@ -21,6 +21,15 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - If NodeBrain can't attach the file on a page, the run stops at that step and you can choose **I'll do this step myself**.
 - One file per step for now. When a site's upload box takes several files, NodeBrain attaches the one you choose. Files you drag onto a page while recording aren't recorded yet: click the upload area and choose the file instead.
 
+### Dropdowns, typeaheads and dates
+
+- Boxes you type into and then pick a suggestion from, where the choice shows as a tag beside the box, are now recorded as one step. The run form asks for the choice. Before, the typing was lost and every run stopped at the suggestion.
+- A choice that isn't in the box's list stops the run with a plain message saying so, instead of asking you to point at it.
+- Boxes with no label of their own are now named after the label in their row, or the hint the box shows, such as **State and City · Select State**, instead of "9th box · text". A choice from a list is named after the box that opened it.
+- Dropdowns built with some web toolkits got class names that change when you click them. Recordings now find those dropdowns by their own name on the page, so a run no longer clicks State when it meant City. Workflows recorded before this keep their old steps: record them again, or fix the steps by pointing when they stop.
+- A date picked on a calendar is now recorded as one date that the run form asks for, when the date box also takes typing. Write the date any common way, such as 2001-03-15 or 15 March 2001, and the run types it the way the site shows dates. When the recorded date doesn't show whether the site writes the day or the month first, such as 03/12/2001, the review asks you. When the box doesn't take typing, the calendar clicks are kept and the review says that every run picks the same date.
+- Pointing at a choice in a dropdown that closes when you click elsewhere now works. Open the list in the browser, then press **Point at it** on the bar at the bottom of the page, or press F2.
+
 ## 0.6.0 (2026-12-01)
 
 ### Use NodeBrain without AI
