@@ -141,21 +141,60 @@ export async function waitForList(
   }
 }
 
-export type ReadBack = { ok: true; shown: string } | { ok: false; shown: string | null };
+export type ReadBack = { ok: true; shown: string; asTag?: boolean } | { ok: false; shown: string | null };
+
+// How many times the control around a box shows a choice as its own text:
+// a tag or chip (react-select's multi-pick puts "Chemistry" in a tag beside
+// the box and empties the box), or a single chosen value drawn over the box.
+// The control is the box's outermost ancestor (up to 6 levels) holding no
+// other field. Counted: elements whose own text is exactly the choice, with
+// no child that has text of its own. Never the open list's options.
+// No named functions inside (see LIST_STATE).
+const CONTROL_SHOWS = (el: any, want: string): number => {
+  const w = String(want).normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!w) return 0;
+  let root = el;
+  for (let a = el.parentElement, d = 0; a && d < 6 && a !== el.ownerDocument.body; a = a.parentElement, d++) {
+    const others = Array.from(a.querySelectorAll('input:not([type=hidden]),select,textarea') as ArrayLike<any>)
+      .filter((f: any) => f !== el && f.getClientRects().length > 0);
+    if (others.length) break;
+    root = a;
+  }
+  let n = 0;
+  for (const x of Array.from(root.querySelectorAll('*') as ArrayLike<any>)) {
+    if (x.closest('[role=listbox],[role=option],[role=menu],[role=dialog]')) continue;
+    if (!x.getClientRects().length) continue;
+    if (Array.from(x.children as ArrayLike<any>).some((c: any) => String(c.textContent || '').trim())) continue;
+    if (String(x.textContent || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase() === w) n++;
+  }
+  return n;
+};
+
+export async function controlShows(el: Locator, choice: string): Promise<number> {
+  return el.evaluate(CONTROL_SHOWS, choice, { timeout: 500 }).catch(() => 0);
+}
 
 // What the box shows after the pick, compared with the value meant. Widgets
 // often write the choice into the box a moment after the key or click, so a
 // match is waited for briefly; anything else at the end is a mismatch.
 // shown is null when the box couldn't be read (gone from the page).
 // `alsoOk` widens what counts as taking (see the option pick in replayEngine).
+// `tagsBefore`: how often the control showed the choice before the pick
+// (controlShows). Showing it more often now counts as taking when the box
+// itself is empty: a box that empties itself and shows the choice as a
+// tag. demoqa's Subjects stopped every correct pick without this ("After
+// choosing "Maths" in the dropdown, it's empty", 2026-12-09).
 export async function readBack(
-  el: Locator, intended: string, timeoutMs = 2_000, alsoOk?: (shown: string) => boolean,
+  el: Locator, intended: string, timeoutMs = 2_000, alsoOk?: (shown: string) => boolean, tagsBefore?: number,
 ): Promise<ReadBack> {
   const deadline = Date.now() + timeoutMs;
   let shown: string | null = null;
   for (;;) {
     shown = await el.inputValue({ timeout: 500 }).catch(() => null);
     if (shown !== null && (sameValue(shown, intended) || alsoOk?.(shown))) return { ok: true, shown };
+    if (tagsBefore !== undefined && (shown === null || shown.trim() === '') && (await controlShows(el, intended)) > tagsBefore) {
+      return { ok: true, shown: intended, asTag: true };
+    }
     if (Date.now() >= deadline) return { ok: false, shown };
     await sleep(100);
   }

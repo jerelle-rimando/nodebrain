@@ -948,6 +948,10 @@ class RecordingSession {
   private onSettled(page: Page, m: Record<string, unknown>): void {
     const { docId, elementId, raw, value } = m;
     if (typeof docId !== 'string' || typeof elementId !== 'number' || typeof raw !== 'string' || typeof value !== 'string') return;
+    // A box that emptied itself when a choice was picked from its list
+    // (react-select): the typing still counts, so the pick can be paired
+    // with it (reviewDraft.ts typeaheadPairs).
+    if (value === '' && raw !== '' && m.afterPick === true) return;
     this.settled.set(`${docId}:${elementId}`, { page, raw, value });
     if (this.settled.size > 200) this.settled.delete(this.settled.keys().next().value!);
     const step = [...this.steps].reverse().find((s) => s.action === 'fill' && s.record?.page === page

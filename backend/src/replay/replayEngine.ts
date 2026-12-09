@@ -21,7 +21,7 @@ import { claimSiteBrowser, releaseSiteBrowser, siteBrowserHolder } from '../brow
 import { requestTakeControl } from '../browser/takeControl';
 import { fillTemplate, findElement, SETTLED_MS } from './elementFinder';
 import { trackActivity } from './pageActivity';
-import { isTypeahead, offers, readBack, sameValue, waitForList, LIST_STILL_MS } from './typeahead';
+import { controlShows, isTypeahead, offers, readBack, sameValue, waitForList, LIST_STILL_MS } from './typeahead';
 import { fieldLabel } from '../recorder/reviewDraft';
 import { describeErrors, lastingNewErrors, readPageErrors, type PageError } from './pageErrors';
 import { takeFinalPicture } from './finalPicture';
@@ -1076,6 +1076,8 @@ class Replay {
     const optionSource = pick?.kind === 'option'
       ? await found.locator.evaluate((el: any) => String(el.outerHTML ?? ''), undefined, { timeout: 500 }).catch(() => '')
       : '';
+    // How often the control shows the choice as a tag before the click (see readBack).
+    const tagsBefore = pick?.kind === 'option' ? await controlShows(pick.field, pick.intended) : undefined;
     const errorsBefore = await readPageErrors(page, { fileWords: step.action === 'upload' });
     this.expectDialog = step.signals.some((s) => s.name === 'dialog');
     this.clickedFrom = step.action === 'click' && !navigates
@@ -1112,7 +1114,7 @@ class Replay {
             && (source.includes(s) || source.includes(escapeHtml(s)));
         }
         : undefined;
-      const back = await readBack(pick.field, pick.intended, 2_000, fromOption);
+      const back = await readBack(pick.field, pick.intended, 2_000, fromOption, tagsBefore);
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (!back.ok) {
         console.log(`[replay] ${this.run.id} ${step.stepKey}: typeahead pick didn't take`);
@@ -1207,6 +1209,7 @@ class Replay {
     const option = options.nth(hits[0]);
     const chosen = texts[hits[0]];
     const optionSource = (await option.evaluate((el: any) => String(el.outerHTML ?? ''), undefined, { timeout: 500 }).catch(() => '')).toLowerCase();
+    const tagsBefore = box ? await controlShows(box.el, chosen) : undefined;
     const errorsBefore = await readPageErrors(page);
     try {
       await option.click({ timeout: ACTION_TIMEOUT_MS });
@@ -1223,7 +1226,7 @@ class Replay {
         const s = shown.trim().toLowerCase();
         return s.length >= 2 && (box.typed === undefined || !sameValue(shown, box.typed))
           && (optionSource.includes(s) || optionSource.includes(escapeHtml(s)));
-      });
+      }, tagsBefore);
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (!back.ok) {
         const pick: Pick = { kind: 'option', field: box.el, fieldWhat: box.what, intended: chosen, secret };

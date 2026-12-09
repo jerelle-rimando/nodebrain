@@ -522,18 +522,35 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
   // "28,5000". So shortly after each keystroke, and when the box loses focus,
   // the value is read again and sent when the page changed it. Never for a
   // password box.
+  //
+  // A box that offers a list may empty itself once a choice is picked from
+  // it (react-select puts the choice in a tag beside the box). Read on
+  // leaving, that empty box would replace what was typed, and the typing
+  // and the pick couldn't be paired (demoqa's Subjects, 2026-12-09). So the
+  // re-read on leaving says whether a choice was picked from the box's list
+  // since the last typing; NodeBrain then ignores an empty re-read. Someone
+  // who types and then clears the box themselves keeps the empty value.
   const rawSeen = new WeakMap();
-  function settledValue(el, raw) {
+  const pickedSinceTyping = new WeakSet();
+  function settledValue(el, raw, leaving) {
     const now = el.value;
     if (typeof now === 'string' && now !== raw) {
-      try { send({ type: 'settled', docId, elementId: idOf(el), raw, value: now }); } catch {}
+      const afterPick = !!leaving && pickedSinceTyping.has(el);
+      try { send({ type: 'settled', docId, elementId: idOf(el), raw, value: now, afterPick }); } catch {}
     }
+  }
+  // The typed box a pick is being made from: the box that has focus, was
+  // typed into, and offers a list.
+  function notePickFrom() {
+    const box = document.activeElement;
+    if (box && rawSeen.has(box) && OFFERS_LIST(box)) pickedSinceTyping.add(box);
   }
   function watchValue(e) {
     const el = targetOf(e);
     if (!el || typeof el.value !== 'string' || (el.type || '').toLowerCase() === 'password') return;
     const raw = el.value;
     rawSeen.set(el, raw);
+    pickedSinceTyping.delete(el);
     setTimeout(() => { if (rawSeen.get(el) === raw) settledValue(el, raw); }, 60);
   }
 
@@ -542,10 +559,15 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
   window.addEventListener('change', (e) => capture('change', e), true);
   window.addEventListener('focusout', (e) => {
     const el = targetOf(e);
-    if (el && rawSeen.has(el)) settledValue(el, rawSeen.get(el));
+    if (el && rawSeen.has(el)) settledValue(el, rawSeen.get(el), true);
   }, true);
   window.addEventListener('keydown', (e) => {
     if (e.key && (e.key.length > 1 || e.ctrlKey || e.metaKey || e.altKey)) capture('keydown', e);
+    // Enter in an open list picks its highlighted choice.
+    if (e.key === 'Enter' && e.isTrusted) {
+      const box = document.activeElement;
+      if (box && box.getAttribute && box.getAttribute('aria-expanded') === 'true') notePickFrom();
+    }
   }, true);
 
   // ── Options picked on mouse-down ─────────────────────────────────────
@@ -604,6 +626,7 @@ ${ELEMENT_FACTS_SOURCE}  function targetOf(e) {
     const raw = targetOf(e);
     const opt = raw && raw.closest(PICKABLE);
     if (!opt) return;
+    if (opt.getAttribute('role') === 'option') notePickFrom();
     const role = opt.getAttribute('role');
     const name = accName(opt);
     if (!name) return;
