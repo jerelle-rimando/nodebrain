@@ -459,6 +459,11 @@ function FixPanel({ runId, repair, onChanged, onRunAgain }: {
                     : 'Moved? Point at the new one, and the next run will use it.'}
                 </li>
               )}
+              {repair.canFix && repair.inList && (
+                <li>
+                  It’s a choice in a list. Press “Show me where it is” first, then open the list in the browser, then press “Point at it” on the bar at the bottom of the page, or F2, and click the choice.
+                </li>
+              )}
               {repair.canMarkOptional && (
                 <li>
                   Only there sometimes, like a one-time notice or a cookie banner? Runs will skip it when it’s missing and still do it when it’s there.

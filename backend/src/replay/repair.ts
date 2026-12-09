@@ -136,6 +136,7 @@ export function repairStatus(runId: string): WorkflowRunRepair | undefined {
     fixed: !!fixedBy,
     fixedBy: fixedBy ? (fixedBy.reason === 'optional' ? 'optional' : 'pointing') : undefined,
     canFix: !fixedBy && !whyNot,
+    inList: picksOption(step),
     whyNot,
     // A found step marked optional would be found again and fail the same
     // way: optional only skips a step that isn't there.
@@ -289,7 +290,10 @@ function startLive(hold: RepairHold): void {
   markRunBrowserShown(hold.runId); // the picker brings the window forward
   const state: RepairState = { phase: 'picking', live: true };
   states.set(hold.runId, state);
-  const session = new PickSession(hold.page, hold.step, hold.steps, hold.fieldsById, hold.value, hold.recordedValue, 'picking', state);
+  // A choice in a list starts with the page in use, so the list can be
+  // opened first; then Point at it (or F2) without focus leaving the page.
+  const start: PillMode = picksOption(hold.step) ? 'browsing' : 'picking';
+  const session = new PickSession(hold.page, hold.step, hold.steps, hold.fieldsById, hold.value, hold.recordedValue, start, state);
   state.session = session;
   const onAbort = () => session.cancel();
   hold.signal.addEventListener('abort', onAbort);
@@ -791,6 +795,13 @@ async function installPill(page: Page): Promise<void> {
 // 2. The pill (top frame): what to click, "I need to open something first" /
 //    "Point at it", and Cancel. Its clicks are taken at the window, before
 //    the picker (which listens on the document) can treat them as the pick.
+//    Pressing its buttons never moves focus out of the page: a dropdown
+//    that closes when its box loses focus (react-select) stayed open long
+//    enough to be opened, and then closed the moment "Point at it" was
+//    pressed (2026-12-09). F2 does the same as "Point at it", without the
+//    mouse leaving a menu that closes when it does. F2 is caught only while
+//    the pill is waiting for "Point at it"; at any other time it reaches the
+//    page (some sites' grids use it to edit a cell).
 const PILL_SCRIPT = `(() => {
   if (window.__nodebrainRepairInstalled) return;
   Object.defineProperty(window, '__nodebrainRepairInstalled', { value: true });
@@ -827,6 +838,7 @@ const PILL_SCRIPT = `(() => {
     .primary { background: #f4f5f7; color: #1d2026; font-weight: 600; }
     .plain { color: #d5d8de; }
     .plain:hover { background: rgba(255,255,255,.1); }
+    .key { font: 600 11px/1 "Segoe UI", system-ui, sans-serif; border: 1px solid rgba(29,32,38,.35); border-radius: 4px; padding: 1px 4px; margin-left: 4px; }
   \`;
 
   function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
@@ -836,8 +848,8 @@ const PILL_SCRIPT = `(() => {
     if (!state) { host.remove(); return; }
     let hint, buttons;
     if (state.mode === 'browsing') {
-      hint = 'Use the page as usual until you can see it, then press Point at it.';
-      buttons = '<button class="primary" data-act="pick">Point at it</button><button class="plain" data-act="cancel">Cancel</button>';
+      hint = 'Use the page as usual until you can see it (open the list if it’s in one), then press Point at it or F2.';
+      buttons = '<button class="primary" data-act="pick" title="F2">Point at it <span class="key">F2</span></button><button class="plain" data-act="cancel">Cancel</button>';
     } else if (state.mode === 'checking') {
       hint = 'Checking that one\\u2026';
       buttons = '';
@@ -877,8 +889,23 @@ const PILL_SCRIPT = `(() => {
   // sees it (so a click here isn't a pick), and neither does the site.
   const onPill = (e) => host && host.isConnected && e.composedPath && e.composedPath()[0] === host;
   for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'pointermove', 'mousemove', 'pointerover', 'mouseover', 'contextmenu', 'dblclick', 'auxclick']) {
-    window.addEventListener(t, (e) => { if (onPill(e)) e.stopImmediatePropagation(); }, true);
+    window.addEventListener(t, (e) => {
+      if (!onPill(e)) return;
+      e.stopImmediatePropagation();
+      // A mouse-down's default moves focus to the pressed button, out of
+      // the page's own box, and a dropdown that closes on losing focus
+      // closes. The click still comes.
+      if (t === 'mousedown') e.preventDefault();
+    }, true);
   }
+  // F2: "Point at it" from the keyboard, only while that's what the pill
+  // offers. Kept from the page then, so the box with focus never sees it.
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'F2' || e.repeat || !e.isTrusted || !state || state.mode !== 'browsing' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    try { send({ type: 'pick' }); } catch {}
+  }, true);
   window.addEventListener('click', (e) => {
     if (!onPill(e)) return;
     e.stopImmediatePropagation();

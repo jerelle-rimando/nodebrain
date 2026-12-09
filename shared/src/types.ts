@@ -310,6 +310,9 @@ export interface WorkflowRunRepair {
   fixed: boolean; // a repair from this run has been saved
   fixedBy?: 'pointing' | 'optional'; // how: shown where it is, or marked as not always appearing
   canFix: boolean; // "Show me where it is"
+  // The step picks a choice from a list: the list has to be opened in the
+  // browser before pointing at the choice.
+  inList?: boolean;
   whyNot?: string; // when it can't be fixed from here
   canMarkOptional: boolean; // "This doesn't always appear"
   // Said before marking a step that looks like it sends the form: a run
