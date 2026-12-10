@@ -188,6 +188,63 @@ test('columns are matched to boxes by name; secret values never in a row hash', 
   assert.deepEqual([...runner.secretColumns(fields, map)], ['Password']);
 });
 
+test('which steps may have sent the form', () => {
+  const { mayHaveSent } = require(path.join(DIST, 'replay/mayHaveSent.js'));
+  const step = (action: string, fingerprint: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    ({ stepKey: 's', action, fingerprint, args: {}, signals: [], ...extra });
+  // Sends, or may have.
+  assert.ok(mayHaveSent(step('click', { role: 'button', tag: 'button', name: 'Submit' })));
+  assert.ok(mayHaveSent(step('click', { tag: 'input', inputType: 'submit', name: 'Go' })));
+  assert.ok(mayHaveSent(step('press', {}, { args: { key: 'Enter' } })));
+  assert.ok(mayHaveSent(step('click', { role: 'button', name: 'Next' })), 'a wizard may save each page');
+  assert.ok(mayHaveSent(step('click', { role: 'link', name: 'Get a quote' })));
+  assert.ok(mayHaveSent(step('click', { tag: 'div', name: 'Done' }, { signals: [{ name: 'navigation' }] })), 'it took the browser elsewhere');
+  // Never.
+  assert.ok(!mayHaveSent(step('click', { role: 'button', tag: 'button', name: 'Close' })));
+  assert.ok(!mayHaveSent(step('click', { role: 'button', name: 'Cancel' })));
+  assert.ok(!mayHaveSent(step('fill', { role: 'textbox', name: 'Email' })));
+  assert.ok(!mayHaveSent(step('click', { role: 'textbox', tag: 'input', name: 'First Name' })));
+  assert.ok(!mayHaveSent(step('click', { role: 'option', tag: 'div', name: 'NCR' })));
+  assert.ok(!mayHaveSent(step('check', { role: 'radio', name: 'Male' })));
+  assert.ok(!mayHaveSent(step('press', {}, { args: { key: 'Tab' } })));
+});
+
+test('a row stopped at or after Submit may have reached the site; before it, nothing was sent', () => {
+  const wr = require(path.join(DIST, 'db/workflowRepository.js'));
+  const { sentBeforeStop } = require(path.join(DIST, 'replay/mayHaveSent.js'));
+  const site = wr.createSiteAgent({ siteKey: 'form.test', name: 'Form', startUrl: 'https://form.test/' });
+  const wf = wr.createWorkflow({ siteAgentId: site.id, name: 'Register' });
+  const lit = { valueSource: 'literal', valueTarget: 'text', literalValue: 'x' };
+  wr.createVersion(wf.id, { reason: 'recorded' }, [
+    { stepKey: 's1', position: 0, action: 'navigate', args: { url: 'https://form.test/' } },
+    { stepKey: 's2', position: 1, action: 'fill', ...lit, fingerprint: { role: 'textbox', name: 'Name' } },
+    { stepKey: 's3', position: 2, action: 'click', fingerprint: { role: 'button', tag: 'button', name: 'Submit' } },
+    { stepKey: 's4', position: 3, action: 'click', fingerprint: { role: 'button', tag: 'button', name: 'Close' } },
+  ]);
+  const ran = (records: Array<[string, number, string]>, failedStepKey?: string) => {
+    const run = wr.createRun(wf.id, 'batch', {});
+    for (const [stepKey, position, status] of records) wr.addRunStep(run.id, { stepKey, position, status });
+    wr.updateRunStatus(run.id, 'failed', { error: 'x', failedStepKey });
+    return wr.getRunById(run.id);
+  };
+  // Stopped while typing: nothing sent.
+  assert.equal(sentBeforeStop(ran([['s1', 0, 'ok'], ['s2', 1, 'failed']], 's2')).sent, false);
+  // Never got going.
+  assert.equal(sentBeforeStop(ran([])).sent, false);
+  // At Submit itself: the click may have gone through.
+  const atSubmit = sentBeforeStop(ran([['s1', 0, 'ok'], ['s2', 1, 'ok'], ['s3', 2, 'failed']], 's3'));
+  assert.equal(atSubmit.sent, true);
+  assert.equal(atSubmit.step.stepKey, 's3');
+  // Closing the summary after Submit: the demoqa case.
+  const afterSubmit = sentBeforeStop(ran([['s1', 0, 'ok'], ['s2', 1, 'ok'], ['s3', 2, 'ok'], ['s4', 3, 'failed']], 's4'));
+  assert.equal(afterSubmit.sent, true);
+  assert.equal(afterSubmit.step.stepKey, 's3');
+  // A step NodeBrain can't place: can't tell how far it got → may have sent.
+  const unknown = sentBeforeStop(ran([['s1', 0, 'ok'], ['gone', 1, 'failed']], 'gone'));
+  assert.equal(unknown.sent, true);
+  assert.equal(unknown.step, undefined);
+});
+
 test('a row cut off by NodeBrain closing comes back unsure, not retried; its run is not called plainly interrupted', async () => {
   const db = require(path.join(DIST, 'db/database.js'));
   const repo = require(path.join(DIST, 'db/batchRepository.js'));

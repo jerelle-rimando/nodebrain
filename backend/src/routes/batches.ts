@@ -95,7 +95,7 @@ batchesRouter.post('/batches/:id/rows/:rowId/decide', (req: Request, res: Respon
 batchesRouter.get('/batches/:id/rows/:rowId/picture', (req: Request, res: Response) => {
   const batch = getBatch(req.params.id);
   const row = batch ? getBatchRows(batch.id).find((r) => r.id === req.params.rowId) : undefined;
-  const file = row?.runId ? rowPicture(row.runId) : undefined;
+  const file = row?.runId ? rowPicture(row.runId)?.file : undefined;
   if (!file) {
     res.status(404).json({ success: false, error: 'There is no picture for this row.' });
     return;

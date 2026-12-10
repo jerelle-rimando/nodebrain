@@ -609,7 +609,10 @@ export type BatchRowStatus = 'pending' | 'running' | 'done' | 'failed' | 'unsure
 export type BatchRowOutcome =
   | 'completed' | 'completed_with_fixes' | 'completed_with_skips' | 'went_through'
   | 'data' | 'needs_attention' | 'failed' | 'stopped'
-  | 'by_person' | 'changed' | 'not_in_sheet';
+  | 'by_person' | 'changed' | 'not_in_sheet'
+  // Its run stopped at or after a step that may have sent the form: unsure,
+  // never run again by itself (batchRunner.ts, mayHaveSent.ts).
+  | 'may_have_sent';
 
 // Which sheet column each box takes its value from, by field key. A box not
 // in the map stays empty (allowed only for boxes that aren't required).
@@ -652,9 +655,11 @@ export interface BatchRowView {
   startedAt?: string;
   finishedAt?: string;
   waitingForFix?: boolean; // running, and its run is held for the person to fix a step
-  // unsure: how far its run got before NodeBrain closed.
+  // unsure: how far its run got, whether there's a picture of it, and which
+  // step the picture shows (it can be from a few steps before the stop).
   lastStep?: string;
   picture?: boolean;
+  pictureNote?: string;
 }
 
 // The sheet changed since the batch started: rows whose values match none
@@ -685,6 +690,9 @@ export interface BatchView {
   resultsFile?: string; // its name
   resultsProblem?: string; // the results file couldn't be written just now
   sheetChange?: BatchSheetChange;
+  // Other batches of this workflow with unsure rows still waiting for the
+  // person's answer: starting a new sheet never puts those out of reach.
+  waitingElsewhere?: Array<{ id: string; sheetName: string; unsure: number; startedAt?: string }>;
   sheetProblem?: string; // the sheet can't be read now (moved, deleted)
   startedAt?: string;
 }

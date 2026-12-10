@@ -68,6 +68,15 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
     }
   }
 
+  // Another batch of this workflow, by id: one with rows still waiting for an answer.
+  async function openBatch(id: string) {
+    await act(async () => {
+      const next = await api.getBatch(id);
+      setFresh(false);
+      return next;
+    });
+  }
+
   async function chooseSheet() {
     const pick = picker('pickBatchSheet');
     if (!pick) { setProblem('Choosing a spreadsheet works in the NodeBrain app, not in a web browser.'); return; }
@@ -105,6 +114,10 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
   const showSetup = !batch || batch.status === 'setup' || fresh;
   if (showSetup) {
     const b = fresh ? null : batch;
+    const waiting = [
+      ...(fresh && batch && batch.counts.unsure > 0 ? [{ id: batch.id, sheetName: batch.sheetName, unsure: batch.counts.unsure }] : []),
+      ...((fresh ? batch?.waitingElsewhere : b?.waitingElsewhere) ?? []),
+    ];
     const blockers = b ? b.blockers : ['Choose the spreadsheet.'];
     const runnable = b ? b.rowCount - new Set(b.fileProblems.map((p) => p.rowNumber)).size : 0;
     const ready = !!b && blockers.length === 0 && runnable > 0 && !busy;
@@ -115,6 +128,7 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
           hint={!ready && !busy ? (blockers[0] ?? (b && runnable === 0 ? 'Every row has a file problem. Fix the files, then choose the spreadsheet again.' : undefined)) : undefined}
           error={problem} />
       )}>
+        {waiting.length > 0 && <WaitingElsewhere items={waiting} onOpen={openBatch} />}
         <section className="flex flex-col gap-3.5">
           <h2 className={sectionLabel}>Spreadsheet</h2>
           <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">Row 1 holds the column names. Every row under it becomes its own run, one after another.</p>
@@ -156,7 +170,7 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
 
   return (
     <Progress form={form} batch={batch} busy={busy} problem={problem} onBack={onBack} onOpenRun={onOpenRun}
-      onAct={act} onNew={() => { setFresh(true); setProblem(null); }} />
+      onAct={act} onNew={() => { setFresh(true); setProblem(null); }} onOpenBatch={openBatch} />
   );
 }
 
@@ -328,9 +342,10 @@ function rowWord(r: BatchRowView): string {
   return ROW_WORDS[r.status];
 }
 
-function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew }: {
+function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew, onOpenBatch }: {
   form: RunForm; batch: BatchView; busy: boolean; problem: string | null; onBack: () => void;
   onOpenRun: (runId: string) => void; onAct: (fn: () => Promise<BatchView | null>) => void; onNew: () => void;
+  onOpenBatch: (id: string) => void;
 }) {
   const going = batch.status === 'running' || batch.status === 'pausing' || batch.status === 'stopping';
   const unsure = batch.rows.filter((r) => r.status === 'unsure');
@@ -388,6 +403,8 @@ function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew 
         {batch.sheetProblem && <p className="mt-1 text-[14px] leading-[1.5] text-brain-warning">{batch.sheetProblem}</p>}
       </section>
 
+      {batch.waitingElsewhere && <WaitingElsewhere items={batch.waitingElsewhere} onOpen={onOpenBatch} />}
+
       {batch.sheetChange && (
         <SheetChanged batch={batch} busy={busy}
           onAnswer={(a) => onAct(() => api.resumeBatch(batch.id, a))} />
@@ -442,9 +459,10 @@ function UnsureRow({ batch, row, busy, onDecide }: {
     <section className="flex flex-col gap-3 rounded-[14px] border border-[#3A4860] p-5" style={{ background: C.card }}>
       <p className="text-[16px] font-semibold text-[#F5F7FA]">Row {row.rowNumber}{row.label ? ` · ${row.label}` : ''}: did it go through?</p>
       <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">
-        NodeBrain closed while this row was running, so it doesn't know whether the site got it. Check on the site, then say what happened. NodeBrain won't run it again unless you ask.
+        {row.reason ?? "NodeBrain doesn't know whether the site got this row."} NodeBrain won't run it again unless you ask.
       </p>
       {row.lastStep && <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">{row.lastStep}</p>}
+      {row.pictureNote && <p className="text-[14px] font-semibold leading-[1.5] text-[#F5F7FA]">{row.pictureNote}</p>}
       {row.picture && (
         <img src={api.batchRowPictureUrl(batch.id, row.id)} alt={`How far row ${row.rowNumber} got`}
           className="w-full rounded-[9px] border border-[#222C3C]" />
@@ -455,6 +473,29 @@ function UnsureRow({ batch, row, busy, onDecide }: {
         <PlainButton surface="card" onClick={() => onDecide('skip')} disabled={busy}>Skip it</PlainButton>
       </div>
     </section>
+  );
+}
+
+// "10 Dec, 19:05": tells apart two batches from the same sheet.
+const startedWords = (iso: string) => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+// A batch of this workflow with unsure rows nobody has answered: never out
+// of reach because a newer spreadsheet was started.
+function WaitingElsewhere({ items, onOpen }: { items: NonNullable<BatchView['waitingElsewhere']>; onOpen: (id: string) => void }) {
+  return (
+    <>
+      {items.map((w) => (
+        <section key={w.id} role="status" className="flex flex-col gap-3 rounded-[14px] border border-[#3A4860] p-5" style={{ background: C.card }}>
+          <p className="text-[16px] font-semibold text-[#F5F7FA]">
+            {w.unsure === 1 ? 'A row' : `${w.unsure} rows`} from "{w.sheetName}"{w.startedAt ? ` (started ${startedWords(w.startedAt)})` : ''} {w.unsure === 1 ? 'is' : 'are'} still waiting for your answer
+          </p>
+          <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">
+            NodeBrain doesn't know whether the site got {w.unsure === 1 ? 'it' : 'them'}, and won't run {w.unsure === 1 ? 'it' : 'them'} again until you say. Starting another spreadsheet doesn't change that.
+          </p>
+          <div><PlainButton surface="card" onClick={() => onOpen(w.id)}>Open "{w.sheetName}"</PlainButton></div>
+        </section>
+      ))}
+    </>
   );
 }
 

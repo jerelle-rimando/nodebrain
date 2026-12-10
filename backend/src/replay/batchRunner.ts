@@ -17,6 +17,7 @@ import { resultsCsv, resultsFileName, resultsFilePath, writeResultsFile, type Re
 import { describeFileProblem, resolveInFolder } from './uploadFiles';
 import { forgetPickedFile, registerPickedFile } from './pickedFiles';
 import { rewriteDate } from '../workflows/dateFormat';
+import { sentBeforeStop } from './mayHaveSent';
 import { describeStepTarget, didPhrase, getRepairHold, PROGRESS_PICTURE, PROGRESS_STEP, replayEvents, RunStartError, startRun, verbFor } from './replayEngine';
 
 // A spreadsheet batch: the workflow run once for each row of a sheet, one
@@ -45,6 +46,9 @@ import { describeStepTarget, didPhrase, getRepairHold, PROGRESS_PICTURE, PROGRES
 //     without a fix → failed, "needs attention", and the batch pauses
 //   two rows in a row failing at the same step   → the batch pauses
 //   the person stopped that row's run           → failed, and the batch pauses
+//   any of these at or after a step that may have sent the form
+//     (mayHaveSent.ts)                          → unsure, like a row NodeBrain
+//     closed on: never run again by itself; the person says what happened
 // Pause and Stop both let the current row finish.
 
 // ── In memory ───────────────────────────────────────────────────────────────
@@ -60,7 +64,7 @@ const finished = new Map<string, WorkflowRun & { dataProblem?: boolean }>();
 const released = new Set<string>();
 const waiters = new Map<string, () => void>();
 // Last failure in the loop, for "two in a row at the same step".
-const lastFailure = new Map<string, { rowNumber: number; stepKey?: string; error?: string }>();
+const lastFailure = new Map<string, { rowNumber: number; stepKey?: string; error?: string; data?: boolean }>();
 
 replayEvents.on('run:finished', (run: (WorkflowRun & { dataProblem?: boolean }) | null) => {
   if (!run || run.trigger !== 'batch') return;
@@ -203,7 +207,8 @@ export async function createBatchFromToken(workflowId: string, sheetToken: unkno
   }
   if (sheet.rows.length === 0) throw new BatchError(`"${picked.name}" has column names but no rows under them.`);
   // An earlier batch still waiting (set up, paused) is put away: one at a time per
-  // workflow. Its rows and results stay as they are.
+  // workflow. Its rows and results stay as they are, and one with unsure rows
+  // stays reachable: every batch's view lists those (waitingElsewhere).
   for (const b of getBatchesByWorkflow(workflowId)) {
     if (b.status === 'setup' || b.status === 'paused') updateBatch(b.id, { status: 'stopped' });
   }
@@ -346,6 +351,8 @@ export async function resumeBatch(batchId: string, newRows?: 'run' | 'leave'): P
     if (batch.status === 'running' && !loops.has(batchId)) { runLoop(batchId); return undefined; }
     throw new BatchError(batch.status === 'setup' ? "This batch hasn't started yet." : 'This batch is already running.');
   }
+  const other = getBatchesByWorkflow(batch.workflowId).find((b) => b.id !== batchId && ['running', 'pausing', 'stopping'].includes(b.status));
+  if (other) throw new BatchError(`"${other.sheetName}" is running for this workflow now. Pause or stop it first, then resume this one.`);
   let sheet: Sheet;
   try {
     sheet = await loadSheet(batch, true);
@@ -430,7 +437,15 @@ function runLoop(batchId: string): void {
   const p = loop(batchId)
     .catch((err) => {
       console.error('[batch] loop stopped:', err instanceof Error ? err.message : err);
-      try { updateBatch(batchId, { status: 'paused', pausedBecause: 'Something went wrong inside NodeBrain, so the batch paused. Resume it to carry on.' }); } catch { /* gone */ }
+      try {
+        // A row it was in the middle of may have reached the site: unsure, as after a crash.
+        for (const r of getBatchRows(batchId)) {
+          if (r.status === 'running') {
+            updateBatchRow(r.id, { status: 'unsure', outcome: null, reason: 'Something went wrong inside NodeBrain while this row was running, so it isn’t known whether the site got it.', finishedAt: new Date().toISOString() });
+          }
+        }
+        updateBatch(batchId, { status: 'paused', pausedBecause: 'Something went wrong inside NodeBrain, so the batch paused. Resume it to carry on.' });
+      } catch { /* gone */ }
     })
     .finally(() => { loops.delete(batchId); writeResults(batchId); });
   loops.set(batchId, p);
@@ -530,11 +545,24 @@ async function runRow(batch: Batch, row: BatchRow): Promise<string | undefined> 
       lastFailure.delete(batch.id);
       return undefined;
     case 'cancelled': {
+      if (unsureIfSent(row, end, "You stopped this row's run.")) {
+        noteFailure(batch.id, row, end);
+        return `Row ${row.rowNumber}'s run was stopped, so the batch paused.`;
+      }
       fail('stopped', reason === 'You stopped the run.' ? "You stopped this row's run." : reason ?? "This row's run was stopped.");
       noteFailure(batch.id, row, end);
       return `Row ${row.rowNumber}'s run was stopped, so the batch paused.`;
     }
     default: {
+      // Stopped at or after a step that may have sent the form: the site may
+      // have this row already. Unsure, never run again by itself.
+      if (unsureIfSent(row, end, reason ?? "This row's run didn't finish.")) {
+        const pause = noteFailure(batch.id, row, end);
+        if (end.status === 'needs_attention' && !end.dataProblem) {
+          return `Row ${row.rowNumber} stopped at a step that needs fixing, after it may have sent the form. Check the site, answer for that row, fix the step, then resume.`;
+        }
+        return pause;
+      }
       if (end.dataProblem) {
         fail('data', reason ?? "The site didn't accept this row's values.");
         return noteFailure(batch.id, row, end);
@@ -550,11 +578,32 @@ async function runRow(batch: Batch, row: BatchRow): Promise<string | undefined> 
   }
 }
 
+// A run that stopped at or after a step that may have sent the form
+// (mayHaveSent.ts): the row becomes unsure with what happened, and waits for
+// the person's answer. Returns false when nothing can have been sent.
+function unsureIfSent(row: BatchRow, run: WorkflowRun, what: string): boolean {
+  const verdict = sentBeforeStop(run);
+  if (!verdict.sent) return false;
+  const said = /[.!?]$/.test(what.trim()) ? what.trim() : `${what.trim()}.`;
+  let why: string;
+  if (verdict.step) {
+    const fields = new Map(getFieldsByWorkflow(run.workflowId).map((f) => [f.id, f]));
+    const n = verdict.steps.findIndex((s) => s.stepKey === verdict.step.stepKey) + 1;
+    const did = didPhrase(verdict.step, describeStepTarget(verdict.step, undefined, verdict.steps, fields));
+    why = `${said} This happened at or after step ${n}, where it ${did}, which may have sent the form. So the site may already have this row.`;
+  } else {
+    why = `${said} NodeBrain can't tell how far the run got, so the site may already have this row.`;
+  }
+  updateBatchRow(row.id, { status: 'unsure', outcome: 'may_have_sent', reason: why, finishedAt: new Date().toISOString() });
+  console.log(`[batch] row ${row.rowNumber}: unsure, its run stopped after a step that may have sent the form`);
+  return true;
+}
+
 // Remembers a failed row; two in a row at the same step pause the batch.
-function noteFailure(batchId: string, row: BatchRow, run: WorkflowRun): string | undefined {
+function noteFailure(batchId: string, row: BatchRow, run: WorkflowRun & { dataProblem?: boolean }): string | undefined {
   const stepKey = run.failedStepKey;
   const prev = lastFailure.get(batchId);
-  lastFailure.set(batchId, { rowNumber: row.rowNumber, stepKey, error: run.error });
+  lastFailure.set(batchId, { rowNumber: row.rowNumber, stepKey, error: run.error, data: !!run.dataProblem });
   if (!prev || prev.stepKey !== stepKey) return undefined;
   lastFailure.delete(batchId);
   if (!stepKey) {
@@ -565,7 +614,11 @@ function noteFailure(batchId: string, row: BatchRow, run: WorkflowRun): string |
   const step = steps.find((s) => s.stepKey === stepKey);
   const fields = new Map(getFieldsByWorkflow(run.workflowId).map((f) => [f.id, f]));
   const where = step ? ` (step ${steps.indexOf(step) + 1}, where it would ${verbFor(step)} ${describeStepTarget(step, undefined, steps, fields)})` : '';
-  return `Rows ${prev.rowNumber} and ${row.rowNumber} both stopped at the same step${where}. Something on the site may have changed, so the batch paused. Look at both rows, then resume.`;
+  // Both for their own values (two misspelt states): the sheet is the likelier cause.
+  const cause = prev.data && run.dataProblem
+    ? 'Their values may be written in a way the site doesn’t take, or something on the site may have changed'
+    : 'Something on the site may have changed';
+  return `Rows ${prev.rowNumber} and ${row.rowNumber} both stopped at the same step${where}. ${cause}, so the batch paused. Look at both rows, then resume.`;
 }
 
 function waitForRun(runId: string): Promise<WorkflowRun & { dataProblem?: boolean }> {
@@ -705,7 +758,9 @@ export async function batchView(batchId: string): Promise<BatchView | null> {
     if (r.status === 'running' && r.runId && getRepairHold(r.runId)) view.waitingForFix = true;
     if (r.status === 'unsure' && r.runId) {
       view.lastStep = lastStepWords(r.runId);
-      view.picture = !!rowPicture(r.runId);
+      const pic = rowPicture(r.runId);
+      view.picture = !!pic;
+      view.pictureNote = pic?.note ?? 'There’s no picture of how far it got. Check the site itself before choosing Run it again.';
     }
     return view;
   });
@@ -732,7 +787,17 @@ export async function batchView(batchId: string): Promise<BatchView | null> {
     resultsProblem: resultsTrouble.get(batchId)?.problem,
     sheetProblem,
     startedAt: batch.startedAt,
+    waitingElsewhere: waitingElsewhere(batch),
   };
+}
+
+// The workflow's other batches with unsure rows nobody has answered yet.
+function waitingElsewhere(batch: Batch): BatchView['waitingElsewhere'] {
+  const out = getBatchesByWorkflow(batch.workflowId)
+    .filter((b) => b.id !== batch.id)
+    .map((b) => ({ id: b.id, sheetName: b.sheetName, startedAt: b.startedAt, unsure: getBatchRows(b.id).filter((r) => r.status === 'unsure').length }))
+    .filter((b) => b.unsure > 0);
+  return out.length ? out : undefined;
 }
 
 // "Typed into the "Email" box": the last step the run got through.
@@ -747,22 +812,32 @@ function lastStepWords(runId: string): string | undefined {
   if (!step) return undefined;
   const fields = new Map(getFieldsByWorkflow(run.workflowId).map((f) => [f.id, f]));
   const n = steps.indexOf(step) + 1;
-  const words = `The last step it finished was step ${n} of ${steps.length}: it ${didPhrase(step, describeStepTarget(step, undefined, steps, fields))}.`;
-  // The picture is taken every few seconds, so it can be from a step or two before.
-  let shown: number | undefined;
-  try {
-    const dir = path.join(getDataDir(), 'workflow-runs', runId);
-    if (fs.existsSync(path.join(dir, PROGRESS_PICTURE))) shown = JSON.parse(fs.readFileSync(path.join(dir, PROGRESS_STEP), 'utf8')).step;
-  } catch { /* no note: say nothing */ }
-  return typeof shown === 'number' && shown < n ? `${words} The picture is from a little earlier, at step ${shown}.` : words;
+  return `The last step it finished was step ${n} of ${steps.length}: it ${didPhrase(step, describeStepTarget(step, undefined, steps, fields))}.`;
 }
 
-// The latest picture a row's run has: how far it got, or how it ended.
-export function rowPicture(runId: string): string | undefined {
+// The best picture of how far a row's run got, and what to say about it.
+// First the one taken at the step where the run stopped (a run that ended
+// with a failure has it), then the last progress picture (taken every few
+// seconds, so it can be several steps behind: NodeBrain closing leaves only
+// that one), then the picture of how the run ended. Whichever it is, the
+// person is told to check the site itself before running the row again.
+export function rowPicture(runId: string): { file: string; note: string } | undefined {
   const dir = path.join(getDataDir(), 'workflow-runs', runId);
-  for (const name of [PROGRESS_PICTURE, 'final.png']) {
-    const file = path.join(dir, name);
-    if (fs.existsSync(file)) return file;
+  const run = getRunById(runId);
+  const check = 'Check the site itself before choosing Run it again.';
+  if (run?.failedStepKey) {
+    const file = path.join(dir, `${run.failedStepKey}.png`);
+    const n = getStepsByVersion(run.versionId).findIndex((s) => s.stepKey === run.failedStepKey) + 1;
+    if (fs.existsSync(file)) return { file, note: `This picture is from ${n > 0 ? `step ${n}, ` : ''}where it stopped. ${check}` };
   }
+  const progress = path.join(dir, PROGRESS_PICTURE);
+  if (fs.existsSync(progress)) {
+    let shown: number | undefined;
+    try { shown = JSON.parse(fs.readFileSync(path.join(dir, PROGRESS_STEP), 'utf8')).step; } catch { /* no note */ }
+    const which = typeof shown === 'number' ? `This picture is from step ${shown}. ` : '';
+    return { file: progress, note: `${which}This picture may be from a few steps before NodeBrain stopped. ${check}` };
+  }
+  const final = path.join(dir, 'final.png');
+  if (fs.existsSync(final)) return { file: final, note: `This picture is from when the run ended. ${check}` };
   return undefined;
 }

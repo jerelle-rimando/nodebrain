@@ -10,7 +10,7 @@ const BATCH_STATUSES: readonly BatchStatus[] = ['setup', 'running', 'pausing', '
 const ROW_STATUSES: readonly BatchRowStatus[] = ['pending', 'running', 'done', 'failed', 'unsure', 'skipped'];
 const OUTCOMES: readonly BatchRowOutcome[] = [
   'completed', 'completed_with_fixes', 'completed_with_skips', 'went_through',
-  'data', 'needs_attention', 'failed', 'stopped', 'by_person', 'changed', 'not_in_sheet',
+  'data', 'needs_attention', 'failed', 'stopped', 'by_person', 'changed', 'not_in_sheet', 'may_have_sent',
 ];
 
 function assertOneOf<T extends string>(value: unknown, allowed: readonly T[], what: string): asserts value is T {
