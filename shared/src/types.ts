@@ -275,7 +275,8 @@ export interface WorkflowField {
   choices?: string[]; // a question's choices when recorded (Yes / No): the run form offers these
 }
 
-export type WorkflowRunTrigger = 'manual' | 'schedule' | 'chat';
+// batch: one row of a spreadsheet batch (backend/src/replay/batchRunner.ts).
+export type WorkflowRunTrigger = 'manual' | 'schedule' | 'chat' | 'batch';
 export type WorkflowRunStatus =
   | 'pending' | 'running' | 'completed' | 'completed_with_skips' | 'completed_with_fixes' | 'failed' | 'cancelled' | 'needs_attention';
 
@@ -510,7 +511,7 @@ export type WorkflowRowState = 'paused' | 'running' | 'stopped' | 'idle';
 export interface WorkflowRow {
   id: string;
   siteAgentId: string;
-  name: string; // without the site's name in front: the list's header carries it
+  name: string; // workflows/taskName.ts: a site prefix NodeBrain generated is left out
   // No icon of its own: a row shows its site's favicon (SiteSummary.favicon).
   state: WorkflowRowState;
   stateText: string; // "Running now, step 4 of 9"
@@ -579,8 +580,111 @@ export interface PlanPhase {
 }
 
 export interface RunForm {
-  workflow: { id: string; name: string; siteName: string; siteKey: string };
+  // name: as stored. title: what a screen shows as the workflow's name
+  // (workflows/taskName.ts: the site prefix NodeBrain itself put in front
+  // of older names is left out; a name the person typed is shown as typed).
+  workflow: { id: string; name: string; title: string; siteName: string; siteKey: string; stepCount: number };
   lastRun?: { startedAt: string; finishedAt?: string; status: WorkflowRunStatus };
   fields: RunFormField[];
   phases: PlanPhase[];
+}
+
+// ── Spreadsheet batches ───────────────────────────────────────────────────
+// A workflow run once per row of a spreadsheet (backend/src/replay/
+// batchRunner.ts). Where the sheet and the folder are stays in the backend:
+// the page only ever sees their names.
+
+// setup: choosing the sheet, folder and columns. pausing / stopping: asked
+// for, and the current row is still finishing.
+export type BatchStatus = 'setup' | 'running' | 'pausing' | 'paused' | 'stopping' | 'stopped' | 'finished';
+export type BatchRowStatus = 'pending' | 'running' | 'done' | 'failed' | 'unsure' | 'skipped';
+// More about how a row ended than its status says.
+//   done: completed, completed_with_fixes, completed_with_skips, went_through
+//     (it was unsure, and the person said it went through)
+//   failed: data (the row's own values: the batch carries on), needs_attention
+//     (held for a fix that didn't come: the batch paused), failed (anything
+//     else), stopped (the person stopped that row's run)
+//   skipped: by_person, changed (the sheet changed and the person left it out),
+//     not_in_sheet (no longer in the sheet)
+export type BatchRowOutcome =
+  | 'completed' | 'completed_with_fixes' | 'completed_with_skips' | 'went_through'
+  | 'data' | 'needs_attention' | 'failed' | 'stopped'
+  | 'by_person' | 'changed' | 'not_in_sheet';
+
+// Which sheet column each box takes its value from, by field key. A box not
+// in the map stays empty (allowed only for boxes that aren't required).
+export type BatchMapping = Record<string, string>;
+
+export interface BatchColumn {
+  name: string; // the header as the sheet has it ("Column C" for an empty one)
+  secret: boolean; // mapped to a secret box: its values are never shown or written
+}
+
+// One cell as the run will use it. shown: exactly what will be typed (a date
+// already written the site's way), or the file's name; dots for a secret.
+export interface BatchPreviewCell {
+  field: string;
+  shown: string;
+  problem?: string;
+}
+
+export interface BatchPreviewRow {
+  rowNumber: number; // the sheet's own row number (2 is the first under the header)
+  cells: BatchPreviewCell[];
+}
+
+// A file cell that can't be attached, found before the first row runs.
+export interface BatchFileProblem {
+  rowNumber: number;
+  field: string;
+  name: string; // the cell's text
+  problem: string;
+}
+
+export interface BatchRowView {
+  id: string;
+  rowNumber: number;
+  label?: string; // the identifying column's value in this row
+  status: BatchRowStatus;
+  outcome?: BatchRowOutcome;
+  reason?: string;
+  runId?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  waitingForFix?: boolean; // running, and its run is held for the person to fix a step
+  // unsure: how far its run got before NodeBrain closed.
+  lastStep?: string;
+  picture?: boolean;
+}
+
+// The sheet changed since the batch started: rows whose values match none
+// of the rows already there. Nothing runs until the person answers.
+export interface BatchSheetChange {
+  newRows: Array<{ rowNumber: number; label?: string }>;
+  matched: number;
+}
+
+export interface BatchView {
+  id: string;
+  workflowId: string;
+  status: BatchStatus;
+  sheetName: string; // the file's name only
+  sheetTab?: string; // the worksheet read, when the file has more than one
+  folderName?: string; // the folder's own name only
+  needsFolder: boolean; // the workflow has file boxes
+  columns: BatchColumn[];
+  mapping: BatchMapping;
+  idColumn?: string;
+  rowCount: number;
+  preview: BatchPreviewRow[];
+  fileProblems: BatchFileProblem[];
+  blockers: string[]; // what keeps it from starting, in plain words
+  rows: BatchRowView[];
+  counts: Record<BatchRowStatus, number>;
+  pausedBecause?: string;
+  resultsFile?: string; // its name
+  resultsProblem?: string; // the results file couldn't be written just now
+  sheetChange?: BatchSheetChange;
+  sheetProblem?: string; // the sheet can't be read now (moved, deleted)
+  startedAt?: string;
 }

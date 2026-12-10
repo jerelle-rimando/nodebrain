@@ -74,13 +74,38 @@ const trimLabel = (s: string) => s.replace(/\s*[:*]+\s*$/, '').trim();
 
 export function fieldLabel(fp: WorkflowStepFingerprint, useName = true): string | undefined {
   const own = fieldName(fp, useName);
-  if (own && !isUselessLabel(own)) return own;
   const row = fp.rowLabel && !isUselessLabel(fp.rowLabel) ? trimLabel(fp.rowLabel) || undefined : undefined;
-  const ph = fp.shownPlaceholder && !isUselessLabel(fp.shownPlaceholder) ? fp.shownPlaceholder : undefined;
+  // A name that is only an example of what to type ("name@example.com",
+  // demoqa's Email box, has no label, so its name is its placeholder) loses
+  // to the row's visible label. Box names are what a batch matches sheet
+  // columns to. A real <label> always wins.
+  const example = !!own && !fp.label && looksLikeExample(own);
+  if (own && !isUselessLabel(own) && !(example && row)) return own;
+  const ph = fp.shownPlaceholder && !isUselessLabel(fp.shownPlaceholder) && !(looksLikeExample(fp.shownPlaceholder) && row)
+    ? fp.shownPlaceholder : undefined;
   const several = (fp.rowBoxes ?? 1) > 1;
   if (ph) return row && several ? `${row} · ${ph}` : ph;
   if (row) return several && fp.rowIndex ? `${row} · ${ordinal(fp.rowIndex)} box` : row;
   return undefined;
+}
+
+// Text that reads as a sample value rather than a name: an email address
+// or anything with "@", mostly digits ("(555) 123-4567", "12345"), a date
+// or a date pattern ("03/15/2001", "15 Mar 2001", "DD/MM/YYYY"), or a web
+// address ("https://…", "www.…", "example.com").
+const MONTHS = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b/i;
+export function looksLikeExample(text: string): boolean {
+  const s = text.trim();
+  if (!s) return false;
+  if (s.includes('@')) return true;
+  const chars = s.replace(/\s/g, '');
+  const digits = (chars.match(/\d/g) ?? []).length;
+  if (digits > 0 && digits / chars.length >= 0.5) return true;
+  if (/\b\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}\b/.test(s)) return true;
+  if (/^(dd|mm|yyyy|yy|d|m)([/.\- ](dd|mm|yyyy|yy|d|m)){2}$/i.test(s)) return true;
+  if (digits > 0 && MONTHS.test(s) && /\d{2,4}/.test(s)) return true;
+  if (/^(https?:\/\/|www\.)/i.test(s) || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}(\/\S*)?$/i.test(s)) return true;
+  return false;
 }
 
 // Labels that only restate what kind of control it is ("Input: Text",
@@ -288,22 +313,29 @@ function actionName(step: DraftStep): string | undefined {
   return n;
 }
 
-// "<Site> — <action>". The action is the first button or link the person
-// clicked whose name says what they set out to do ("Get a quote"), skipping
+// The task alone: "Get a quote". The site isn't part of the name: screens
+// show its domain on the line under it. The action is the first button or
+// link the person clicked whose name says what they set out to do, skipping
 // flow and dismiss buttons (Next, Continue, Accept cookies…). With no such
 // click, "Fill in form" when values were entered. Page headings and titles
 // are not used: on marketing sites they are slogans. The caller supplies
 // the dated fallback.
+// Names saved before 2026-12-10 were "<Site> — <action>"; taskName.ts shows
+// those without the site when the name is exactly that.
 export function guessName(steps: DraftStep[], siteName: string, _siteKey: string, fallback: string): string {
-  const site = siteName.replace(/\s+/g, ' ').trim();
-  let action: string | undefined;
-  for (const s of steps) {
-    action = actionName(s);
-    if (action) break;
-  }
-  if (!action && steps.some((s) => valueKindOf(s))) action = 'Fill in form';
+  const action = guessAction(steps);
   if (!action) return fallback;
-  return usable(site ? `${site} — ${action}` : action, siteName) ?? fallback;
+  return usable(action, siteName) ?? fallback;
+}
+
+// The action part of a generated name, as guessName found it.
+export function guessAction(steps: Array<Pick<DraftStep, 'action' | 'usesSavedLogin' | 'fingerprint'>>): string | undefined {
+  for (const s of steps) {
+    const action = actionName(s as DraftStep);
+    if (action) return action;
+  }
+  if (steps.some((s) => valueKindOf(s as DraftStep))) return 'Fill in form';
+  return undefined;
 }
 
 // A field's input key: "Insured name" → "insured_name", unique per workflow.

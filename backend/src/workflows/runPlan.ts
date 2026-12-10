@@ -9,6 +9,7 @@ import {
 import { signInBlocks } from '../replay/replayEngine';
 import { uploadLabel } from '../recorder/recordingSession';
 import { exampleOf } from './dateFormat';
+import { workflowTitle } from './taskName';
 
 // The run form's view of a workflow: its inputs and its steps in plain
 // words, grouped into phases. Everything comes from the saved steps; no
@@ -40,11 +41,15 @@ export function buildRunForm(workflowId: string): RunForm | null {
     ...(files.get(f.id) ?? {}),
   }));
 
+  const steps = getCurrentSteps(workflowId);
   return {
-    workflow: { id: wf.id, name: wf.name, siteName: site?.name ?? '', siteKey: site?.siteKey ?? '' },
+    workflow: {
+      id: wf.id, name: wf.name, title: workflowTitle(wf, site), siteName: site?.name ?? '', siteKey: site?.siteKey ?? '',
+      stepCount: steps.length,
+    },
     lastRun: last ? { startedAt: last.startedAt, finishedAt: last.finishedAt, status: last.status } : undefined,
     fields: formFields,
-    phases: buildPhases(getCurrentSteps(workflowId), fields),
+    phases: buildPhases(steps, fields),
   };
 }
 
