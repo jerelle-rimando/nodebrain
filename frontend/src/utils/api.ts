@@ -109,6 +109,21 @@ export const api = {
   runScreenshotUrl: (runId: string) => `${BASE_URL}/workflow-runs/${runId}/screenshot`,
   runFinalPictureUrl: (runId: string) => `${BASE_URL}/workflow-runs/${runId}/final-picture`,
   raiseRunBrowser: (runId: string) => request<{ runId: string }>(`/workflow-runs/${runId}/raise`, { method: 'POST' }),
+  // Spreadsheet batches. The sheet and folder are tokens from the app's own pickers.
+  getCurrentBatch: (workflowId: string) => request<import('@shared/types').BatchView | null>(`/workflows/${workflowId}/batch`),
+  createBatch: (workflowId: string, sheetToken: string) =>
+    request<import('@shared/types').BatchView>(`/workflows/${workflowId}/batches`, { method: 'POST', body: JSON.stringify({ sheetToken }) }),
+  getBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}`),
+  updateBatch: (batchId: string, changes: { folderToken?: string; mapping?: Record<string, string | null>; idColumn?: string | null }) =>
+    request<import('@shared/types').BatchView>(`/batches/${batchId}`, { method: 'PATCH', body: JSON.stringify(changes) }),
+  startBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/start`, { method: 'POST' }),
+  pauseBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/pause`, { method: 'POST' }),
+  stopBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/stop`, { method: 'POST' }),
+  resumeBatch: (batchId: string, newRows?: 'run' | 'leave') =>
+    request<import('@shared/types').BatchView>(`/batches/${batchId}/resume`, { method: 'POST', body: JSON.stringify({ newRows }) }),
+  decideBatchRow: (batchId: string, rowId: string, choice: 'went_through' | 'run_again' | 'skip') =>
+    request<import('@shared/types').BatchView>(`/batches/${batchId}/rows/${rowId}/decide`, { method: 'POST', body: JSON.stringify({ choice }) }),
+  batchRowPictureUrl: (batchId: string, rowId: string) => `${BASE_URL}/batches/${batchId}/rows/${rowId}/picture`,
   // The Dashboard's site chat: questions about one site's workflows
   askAboutSite: (siteId: string, messages: Array<{ role: 'user' | 'assistant'; content: string }>, provider: string, model: string) =>
     request<{ reply: string }>(`/sites/${siteId}/chat`, {
