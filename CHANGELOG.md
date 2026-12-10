@@ -75,6 +75,7 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 
 ### Running workflows
 
+- When you bring up a run's browser window, a blue pointer labelled **nodebrain** shows what the run is about to click, type into or choose, so you can follow along. It isn't drawn while the window is minimized, so runs you aren't watching are no slower. It goes away while you're using the window yourself, and it never appears in the run's pictures.
 - After filling in a field, a run checks that the value took. If the site shows an error about it, the run stops and tells you, instead of carrying on.
 - When you pick from suggestions that appear as you type, such as a state or a type of business, the run picks the suggestion that matches what you entered for that run, not the one you picked while recording.
 - The last step is checked too. The run waits for the site to finish answering, and if the site refuses it, the run stops instead of being marked as finished.
