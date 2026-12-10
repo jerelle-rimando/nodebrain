@@ -40,6 +40,9 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - Each row's result goes to a new file next to your spreadsheet, **<sheet name> – NodeBrain results <date>.csv**. Your spreadsheet itself is never changed, and secret columns are never written. If the results file is open in Excel, the batch keeps going and NodeBrain updates the file once you close it.
 - Numbers keep their leading zeros, such as 00123, and dates in .xlsx files are typed the way the site writes dates. Older .xls files aren't read: save them as .xlsx first.
 - If NodeBrain closes while a row is running, that row comes back as **Unsure**: NodeBrain doesn't know whether the site got it, so it never runs it again by itself. It shows the last step it finished and a picture of how far it got, and you choose **It went through**, **Run it again** or **Skip it**. Resuming never runs a row that's done or skipped.
+- A row whose run stopped at or after the step that may have sent the form, such as **Submit**, comes back as **Unsure** in the same way, because the site may already have it. NodeBrain never runs it again by itself. Typing, ticking and choosing from lists never count as sending; clicking a button such as Submit, Save, Next or Continue, or pressing Enter, does. When NodeBrain can't tell how far the run got, the row is unsure too.
+- The picture of an unsure row says which step it shows, and the panel reminds you to check the site itself before choosing **Run it again**: the picture can be from a few steps before the run stopped.
+- Starting another spreadsheet no longer hides an earlier one whose rows are still waiting for your answer. The batch screen says so and opens it.
 - If you change the spreadsheet before resuming, NodeBrain matches rows by what's in them, not their row number, and asks before running any row it doesn't recognise.
 
 ### Run form
