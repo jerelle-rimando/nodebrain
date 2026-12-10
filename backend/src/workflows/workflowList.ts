@@ -9,6 +9,7 @@ import { isRunActive, getRepairHold, describeStepTarget, isMissError, isActionEr
 import { repairStatus } from '../replay/repair';
 import { listTakeControlRequests } from '../browser/takeControl';
 import { siteIconUrl } from '../recorder/siteLook';
+import { workflowTitle } from './taskName';
 
 // The Workflows list and its site picker, in plain words. Everything here is
 // read from what's stored and what's running; no model is involved, and the
@@ -17,7 +18,7 @@ import { siteIconUrl } from '../recorder/siteLook';
 export function buildOverview(now = new Date()): WorkflowsOverview {
   const paused = new Map(listTakeControlRequests().filter((r) => r.runId).map((r) => [r.runId!, r]));
   const sites = getAllSiteAgents();
-  const siteNames = new Map(sites.map((s) => [s.id, s.name]));
+  const sitesById = new Map(sites.map((s) => [s.id, s]));
 
   const workflows: WorkflowRow[] = [];
   const lastActivity = new Map<string, string>();
@@ -30,7 +31,7 @@ export function buildOverview(now = new Date()): WorkflowsOverview {
     workflows.push({
       id: wf.id,
       siteAgentId: wf.siteAgentId,
-      name: withoutSiteName(wf.name, siteNames.get(wf.siteAgentId)),
+      name: workflowTitle(wf, sitesById.get(wf.siteAgentId)),
       ...rowState(last, runs, paused.has(last?.id ?? '') ? paused.get(last!.id)!.reason : undefined, now),
     });
   }
@@ -90,7 +91,7 @@ function pausedText(steps: WorkflowStep[], seen: string[], reason: string): stri
     const short = words.length > 70 ? `${words.slice(0, 67).trimEnd()}…` : words;
     return `Needs you: ${short.charAt(0).toLowerCase()}${short.slice(1)}`;
   }
-  // "Attach it myself when the run gets there", or attaching it by hand
+  // "Attach it later", or attaching it by hand
   // after the run couldn't.
   if (next?.action === 'upload') return 'Needs you to attach a file in the browser window';
   return 'Needs you to check the page before it carries on';
@@ -133,17 +134,4 @@ function startOfDay(d: Date): number {
 
 function sameDay(a: Date, b: Date): boolean {
   return startOfDay(a) === startOfDay(b);
-}
-
-// "Jimcor - Renew policy" under the Jimcor header reads "Renew policy".
-// Only a whole leading or trailing site name goes; the rest is kept.
-export function withoutSiteName(name: string, siteName: string | undefined): string {
-  if (!siteName) return name;
-  const site = siteName.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const sep = '[\\s\\-–—:|·•/]+';
-  const stripped = name
-    .replace(new RegExp(`^${site}${sep}`, 'i'), '')
-    .replace(new RegExp(`${sep}${site}$`, 'i'), '')
-    .trim();
-  return stripped || name;
 }

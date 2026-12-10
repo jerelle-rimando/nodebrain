@@ -109,8 +109,9 @@ export function RunView({ workflowId, runId, onBack, onRunAgain }: {
         </button>
         <div className="flex items-center gap-3 mt-2">
           <div className="min-w-0 flex-1">
-            <h1 className="text-base font-semibold text-brain-text truncate">{form?.workflow.name ?? 'Workflow run'}</h1>
+            <h1 className="text-base font-semibold text-brain-text truncate">{form?.workflow.title ?? 'Workflow run'}</h1>
             <p className={`text-xs mt-0.5 flex items-center gap-1.5 ${STATUS_TONE[status]}`}>
+              {form?.workflow.siteKey && <span className="text-brain-text-dim">{form.workflow.siteKey} ·</span>}
               {running && !waiting && <Loader2 size={12} className="animate-spin" />}
               {waiting ? 'Waiting for you' : held ? 'Stopped — the browser is waiting for you' : STATUS_WORDS[status]}
             </p>

@@ -29,6 +29,10 @@ import telemetryRouter from './routes/telemetry';
 import recordingsRouter from './routes/recordings';
 import { workflowRunsRouter } from './routes/workflowRuns';
 import { workflowsRouter } from './routes/workflows';
+import { batchesRouter } from './routes/batches';
+import { batchesPausedAtStartup, reconcileBatchRows } from './db/batchRepository';
+import { rewriteResultsAfterRestart } from './replay/batchRunner';
+import { listenForBatchPaths } from './batch/pickedPaths';
 import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
 import { listenForPickedFiles } from './replay/pickedFiles';
@@ -184,6 +188,7 @@ app.use('/api/telemetry', telemetryRouter);
 app.use('/api/recordings', recordingsRouter);
 app.use('/api', workflowRunsRouter);
 app.use('/api', workflowsRouter);
+app.use('/api', batchesRouter);
 
 async function main() {
   try {
@@ -225,6 +230,8 @@ async function main() {
     // it opened when it started this process (replay/pickedFiles.ts). There
     // is no HTTP way in for a path.
     if (!listenForPickedFiles()) console.log('ℹ️  No app channel: choosing files for a run needs the NodeBrain app');
+    // A batch's spreadsheet and folder, the same way (batch/pickedPaths.ts).
+    listenForBatchPaths();
     // The launch key and the app's own origin, on the same channel.
     listenForAppConfig();
 
@@ -248,6 +255,11 @@ async function main() {
     // tasks/agents, so any row still 'running' here is necessarily orphaned.
     const orphanedTasks = reconcileOrphanedTasks();
     const orphanedAgents = reconcileOrphanedAgents();
+    // Batch rows first: a row cut off mid-run becomes 'unsure' (never run
+    // again by itself) before its run is marked as interrupted below.
+    const unsureRows = reconcileBatchRows();
+    if (unsureRows > 0) console.log(`♻️  Marked ${unsureRows} spreadsheet row(s) unsure: NodeBrain closed while they ran`);
+    void rewriteResultsAfterRestart(batchesPausedAtStartup()).catch(() => {});
     const orphanedRuns = reconcileOrphanedRuns();
     if (orphanedRuns > 0) console.log(`♻️  Marked ${orphanedRuns} workflow run(s) interrupted by the last shutdown`);
     // Page copies for final pictures that a shutdown left on disk.

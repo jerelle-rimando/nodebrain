@@ -150,6 +150,51 @@ export function migrateWorkflowTables(db: SqlJsDatabase): void {
   // For finding out afterwards why a step failed; never sent to the app.
   // NULL when there was none, or when a saved sign-in was used in the run.
   addColumn(db, 'workflow_run_steps', 'raw_error', 'TEXT');
+
+  // Spreadsheet batches (replay/batchRunner.ts, db/batchRepository.ts): a
+  // workflow run once per row of a sheet. sheet_file and folder are full
+  // paths, handed over by Electron main (batch/pickedPaths.ts) and never
+  // sent to the page. sheet_hash: SHA-256 of the sheet's bytes when the
+  // batch started (or last resumed). mapping: JSON { field key: column }.
+  //
+  // A row's row_hash covers its mapped values except secret ones; no cell
+  // value is stored. A row is set to 'running', and that is on disk, before
+  // its run starts: a row still 'running' at startup becomes 'unsure', since
+  // nobody knows whether the site got it (reconcileBatchRows). superseded:
+  // a row from before the sheet changed that no longer matches any row in it.
+  db.run(`
+    CREATE TABLE IF NOT EXISTS workflow_batches (
+      id TEXT PRIMARY KEY,
+      workflow_id TEXT NOT NULL,
+      sheet_file TEXT NOT NULL,
+      sheet_name TEXT NOT NULL,
+      sheet_hash TEXT NOT NULL,
+      sheet_tab TEXT,
+      folder TEXT,
+      mapping TEXT NOT NULL DEFAULT '{}',
+      id_column TEXT,
+      status TEXT NOT NULL DEFAULT 'setup',
+      paused_because TEXT,
+      created_at TEXT NOT NULL,
+      started_at TEXT,
+      finished_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS workflow_batch_rows (
+      id TEXT PRIMARY KEY,
+      batch_id TEXT NOT NULL,
+      row_number INTEGER NOT NULL,
+      row_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      outcome TEXT,
+      run_id TEXT,
+      reason TEXT,
+      started_at TEXT,
+      finished_at TEXT,
+      superseded INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_batches_workflow ON workflow_batches(workflow_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_workflow_batch_rows_batch ON workflow_batch_rows(batch_id, row_number);
+  `);
 }
 
 // Same guard as database.ts's own column migrations: an unguarded ADD COLUMN

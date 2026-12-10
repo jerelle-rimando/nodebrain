@@ -1593,6 +1593,56 @@ ipcMain.handle('pick-upload-file', async (_event: Electron.IpcMainInvokeEvent, a
   return registerPickedFile(result.filePaths[0]);
 });
 
+// A spreadsheet batch's sheet and the folder its files are in: the same
+// handover as a picked file. The path goes to the backend on the private
+// channel (backend/src/batch/pickedPaths.ts); the page gets a token and the name.
+function registerBatchPath(kind: 'sheet' | 'folder', chosen: string): Promise<{ token: string; name: string } | { error: string }> {
+  const proc = backendProcess;
+  const unavailable = { error: "NodeBrain's background service isn't answering, so this can't be used. Restart NodeBrain and try again." };
+  if (!proc || !proc.connected || typeof proc.send !== 'function') return Promise.resolve(unavailable);
+  const id = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const done = (value: { token: string; name: string } | { error: string }) => {
+      clearTimeout(timer);
+      proc.off('message', onMessage);
+      resolve(value);
+    };
+    const onMessage = (msg: unknown) => {
+      const m = msg as { type?: string; id?: string; ok?: boolean; token?: unknown; name?: unknown; error?: unknown } | null;
+      if (!m || m.type !== 'nodebrain:pick-batch-path:result' || m.id !== id) return;
+      if (m.ok && typeof m.token === 'string' && typeof m.name === 'string') done({ token: m.token, name: m.name });
+      else done({ error: typeof m.error === 'string' ? m.error : "That can't be used. Choose another one." });
+    };
+    const timer = setTimeout(() => done(unavailable), PICK_FILE_WAIT_MS);
+    proc.on('message', onMessage);
+    try {
+      proc.send({ type: 'nodebrain:pick-batch-path', id, kind, path: chosen });
+    } catch {
+      done(unavailable);
+    }
+  });
+}
+
+ipcMain.handle('pick-batch-sheet', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose the spreadsheet',
+    properties: ['openFile'],
+    // .xls is listed so it can be turned down with a way forward, not hidden.
+    filters: [{ name: 'Spreadsheets', extensions: ['xlsx', 'csv', 'xls'] }, { name: 'All files', extensions: ['*'] }],
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+  return registerBatchPath('sheet', result.filePaths[0]);
+});
+
+ipcMain.handle('pick-batch-folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: 'Choose the folder the files are in',
+    properties: ['openDirectory'],
+  });
+  if (result.canceled || !result.filePaths[0]) return { canceled: true };
+  return registerBatchPath('folder', result.filePaths[0]);
+});
+
 ipcMain.handle('get-app-version', () => app.getVersion());
 
   // Renderer-side global error hooks (window.onerror, unhandledrejection, and

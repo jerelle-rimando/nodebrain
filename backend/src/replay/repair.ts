@@ -981,7 +981,7 @@ function signsIn(step: WorkflowStep, steps: WorkflowStep[]): boolean {
   return false;
 }
 
-function submitLike(step: WorkflowStep): boolean {
+export function submitLike(step: WorkflowStep): boolean {
   if (step.action === 'press') return step.args.key === 'Enter';
   if (step.action !== 'click') return false;
   const fp = step.fingerprint;

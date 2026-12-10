@@ -6,6 +6,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   // Returns { token, name }, { canceled: true } or { error }. Never a path.
   pickUploadFile: (accept?: string) => ipcRenderer.invoke('pick-upload-file', accept),
+  // A spreadsheet batch's sheet and folder: { token, name }, { canceled } or { error }. Never a path.
+  pickBatchSheet: () => ipcRenderer.invoke('pick-batch-sheet'),
+  pickBatchFolder: () => ipcRenderer.invoke('pick-batch-folder'),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   logRendererError: (payload: { kind: string; message: string; stack?: string; source?: string }) =>
     ipcRenderer.invoke('log-renderer-error', payload),

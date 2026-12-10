@@ -29,6 +29,7 @@ import { takeFinalPicture } from './finalPicture';
 import { onAnotherPageFor, pathOf, type PlaceNow } from './pagePath';
 import { checkPickedFile, describeFileProblem } from './uploadFiles';
 import { forgetPickedFile, peekPickedFile, takePickedFile } from './pickedFiles';
+import { workflowTitle } from '../workflows/taskName';
 
 // Replays a saved workflow in the person's browser, step by step, with no
 // model in the loop. Each step's element is found by its saved locator, else
@@ -75,7 +76,7 @@ const OPTIONAL_MARKED_TEXT = "You said this doesn't always appear, so NodeBrain 
 // on the page that showed instead (repair.ts saveRepair, the 'alternative' fix).
 const ALTERNATIVE_TEXT = "This page didn't show up this time. You showed NodeBrain what to do on the one that did, so it did that instead.";
 const BY_HAND_TEXT = 'You did this step yourself in the browser.';
-// The run form's "Attach it myself when the run gets there": the run waits
+// The run form's "Attach it later": the run waits
 // at the upload step for the person to attach the file in the browser.
 const ATTACH_YOURSELF_TEXT = 'Attach the file in the browser window, then press Done. NodeBrain carries on from there.';
 // A step that isn't an upload opened Windows' file dialog (it was kept off
@@ -83,6 +84,11 @@ const ATTACH_YOURSELF_TEXT = 'Attach the file in the browser window, then press 
 const UNEXPECTED_FILE_DIALOG_TEXT = "This step opened a window for choosing a file, which NodeBrain didn't expect here. Fix the step, or attach the file yourself.";
 // How long the file dialog may take to open after its opener is clicked.
 const FILE_CHOOSER_WAIT_MS = 10_000;
+// Batch runs: at most one progress picture this often (see progressPicture).
+const PROGRESS_PICTURE_MS = 4_000;
+export const PROGRESS_PICTURE = 'progress.png';
+const PROGRESS_NEXT = 'progress-next.png';
+export const PROGRESS_STEP = 'progress.json';
 
 // What a run attaches for a file input: a file the person picked in the
 // app (its path stays in this process, in memory, for this run only), or
@@ -313,13 +319,19 @@ export function startRun(
     const v = given[f.key];
     if (f.kind === 'file') {
       if (v === undefined || v === '') {
-        if (f.required) throw new RunStartError(`Choose a file for "${f.label}", or choose to attach it yourself, before starting.`);
+        if (f.required) throw new RunStartError(`Choose a file for "${f.label}", or choose "Attach it later", before starting.`);
         continue;
       }
       if (typeof v === 'string') {
-        throw new RunStartError(`"${f.label}" needs a file chosen with Choose file on the run form, or "Attach it myself". NodeBrain doesn't take a typed file location.`);
+        throw new RunStartError(`"${f.label}" needs a file chosen with Choose file on the run form, or "Attach it later". NodeBrain doesn't take a typed file location.`);
       }
-      if ('attachMyself' in v && v.attachMyself === true) { byHand.add(f.key); continue; }
+      if ('attachMyself' in v && v.attachMyself === true) {
+        // A batch runs row after row with nobody at each upload: every file
+        // box takes a file named in the sheet (batchRunner.ts).
+        if (trigger === 'batch') throw new RunStartError(`"${f.label}" needs a file from the sheet. "Attach it later" isn't offered for a spreadsheet.`);
+        byHand.add(f.key);
+        continue;
+      }
       const token = 'fileToken' in v ? v.fileToken : undefined;
       const picked = typeof token === 'string' ? peekPickedFile(token) : undefined;
       if (!token || !picked) throw new RunStartError(`The file chosen for "${f.label}" has to be chosen again. Click Choose file.`);
@@ -370,6 +382,9 @@ export function startRun(
       await closeRunBrowser(entry);
       releaseSiteBrowser(site.siteKey, run.id);
       active.delete(run.id);
+      // The window is closed and the site free for the next run (a batch's
+      // next row waits for this, not run:finished, which comes first).
+      replayEvents.emit('run:released', run.id);
     });
   return run;
 }
@@ -468,6 +483,7 @@ interface TypeaheadBox {
   typed?: string; // the text the last fill put in (may be secret: memory only)
   moved: boolean; // a key other than the pick was pressed after the typing
   secret: boolean;
+  fromRow: boolean; // what was typed came from the run's inputs
 }
 
 interface Pick {
@@ -477,6 +493,7 @@ interface Pick {
   intended: string; // may be secret: memory only, and kept out of messages
   typed?: string; // option picks: what the box held before the click (may be secret)
   secret: boolean;
+  fromRow: boolean; // the value meant came from the run's inputs
 }
 
 class Replay {
@@ -508,7 +525,18 @@ class Replay {
   // (checked before the next step acts, and at the end of the run).
   // fileWords: the step attached a file, so a file's error wording counts
   // (pageErrors.ts FILE_WORDS) in the checks that follow it.
-  private errorWatch?: { pageAlias: string; before: PageError[]; did: string; fileWords: boolean };
+  private errorWatch?: { pageAlias: string; before: PageError[]; did: string; fileWords: boolean; fromRow: boolean };
+  // The run stopped over the value it was given rather than the page: a
+  // date it can't read, a choice the site doesn't offer, a value the box or
+  // the site turned down, a file that's missing or refused. Sent with
+  // run:finished; a batch marks that row failed and carries on with the
+  // next (batchRunner.ts) instead of waiting for the person.
+  private dataProblem = false;
+  private missingChoice = false; // perform(): a list without the row's choice
+  // Batch runs: a picture of the page every few steps (progress.png), so a
+  // row NodeBrain was closed in the middle of shows how far it got.
+  private progressBusy = false;
+  private progressAt = 0;
 
   constructor(
     private run: WorkflowRun, private workflow: Workflow, private site: SiteAgent,
@@ -556,7 +584,43 @@ class Replay {
     this.files = new Map();
     this.login = undefined;
     const finished = getRunById(this.run.id);
-    replayEvents.emit('run:finished', finished && { ...finished, browserShown: !!this.entry.shown });
+    replayEvents.emit('run:finished', finished && {
+      ...finished, browserShown: !!this.entry.shown, dataProblem: this.dataProblem && status !== 'cancelled',
+    });
+  }
+
+  // The step's value comes from the run's inputs (the form, or a batch's row).
+  private fromRow(step: WorkflowStep): boolean {
+    return step.valueSource === 'field';
+  }
+
+  // A stop over the run's value, not the page (see dataProblem).
+  private dataStop(step: WorkflowStep, started: number, error: string, fromRow = this.fromRow(step)): Promise<StepOutcome> {
+    if (fromRow) this.dataProblem = true;
+    return this.stop(step, started, 'needs_attention', error, true);
+  }
+
+  // Batch runs only: the picture of how far the run has got, every few
+  // seconds at most, without holding up the steps. Same rules as the final
+  // picture (finalPicture). `force`: just before the last step, whatever the
+  // time since the last one.
+  private progressPicture(step: WorkflowStep, force = false): void {
+    if (this.run.trigger !== 'batch' || this.progressBusy || this.done) return;
+    if (!force && Date.now() - this.progressAt < PROGRESS_PICTURE_MS) return;
+    const page = this.pages.get(step.pageAlias);
+    if (!page || page.isClosed() || this.closedOrStopped()) return;
+    this.progressBusy = true;
+    this.progressAt = Date.now();
+    // Which step it shows: the copy takes a few seconds, and later steps go on meanwhile.
+    const shows = this.steps.indexOf(step) + 1;
+    void this.finalPicture(page, PROGRESS_NEXT)
+      .then((file) => {
+        if (!file) return;
+        fs.renameSync(file, path.join(path.dirname(file), PROGRESS_PICTURE));
+        fs.writeFileSync(path.join(path.dirname(file), PROGRESS_STEP), JSON.stringify({ step: shows }));
+      })
+      .catch(() => {})
+      .finally(() => { this.progressBusy = false; this.progressAt = Date.now(); });
   }
 
   private record(step: WorkflowStep, status: WorkflowRunStep['status'], started: number,
@@ -580,6 +644,10 @@ class Replay {
       rawError: extra.rawError, // already redacted and gated by stop()
     });
     replayEvents.emit('run:step', row);
+    if (status === 'ok' || status === 'repaired') {
+      const at = this.steps.findIndex((s) => s.stepKey === step.stepKey);
+      this.progressPicture(step, at >= 0 && at === this.steps.length - 2);
+    }
   }
 
   async execute(): Promise<void> {
@@ -713,6 +781,7 @@ class Replay {
       if (appeared.length && !this.closedOrStopped()) {
         console.log(`[replay] ${this.run.id} ${lastStep.stepKey}: the page showed an error message after the last step`);
         const error = `The site didn't accept the last step. After NodeBrain ${watch.did}, the page ${describeErrors(appeared)}.`;
+        if (watch.fromRow) this.dataProblem = true;
         const picture = await this.finalPicture(watched);
         this.record(lastStep, 'failed', Date.now(), { error, screenshotPath: picture });
         this.finish('needs_attention', { error, failedStepKey: lastStep.stepKey });
@@ -761,7 +830,7 @@ class Replay {
     const ok = await takeFinalPicture(page, this.context, file, !!this.entry.shown, !this.credentialFilled, failures)
       .catch((err: unknown) => { failures.push(`unexpected: ${err instanceof Error ? err.message : String(err)}`); return false; });
     if (!ok) {
-      console.log(`[replay] ${this.run.id}: no ${name ? 'failure' : 'final'} picture (window ${this.entry.shown ? 'showing' : 'minimized'}${this.credentialFilled ? ', saved sign-in used: no page copy' : ''})`);
+      console.log(`[replay] ${this.run.id}: no ${name === PROGRESS_NEXT ? 'progress' : name ? 'failure' : 'final'} picture (window ${this.entry.shown ? 'showing' : 'minimized'}${this.credentialFilled ? ', saved sign-in used: no page copy' : ''})`);
       // Why each attempt failed, for the log only (never the run record or
       // anything the person reads). Gated like rawError in stop(): redacted,
       // first line only, and the message itself not logged once a saved
@@ -934,6 +1003,7 @@ class Replay {
         // Picked before the run started: it may have been moved or deleted since.
         const check = checkPickedFile(file.path);
         if (!check.ok) {
+          this.dataProblem = true;
           return this.stop(step, started, 'needs_attention', describeFileProblem(check.reason, file.name, this.fieldLabel(step)));
         }
       }
@@ -966,6 +1036,7 @@ class Replay {
       const dated = rewriteDate(resolved.value, dateFormat);
       if (!dated.ok) {
         const where = this.describeTarget(step, undefined);
+        if (this.fromRow(step)) this.dataProblem = true;
         return this.stop(step, started, 'needs_attention', resolved.shownOnPage
           ? `The date you gave for ${where} isn't one NodeBrain can read. Write it like 2001-03-15.`
           : `${dated.why} It's for ${where}.`);
@@ -1043,6 +1114,17 @@ class Replay {
       this.record(step, 'skipped', started, { error: OPTIONAL_SKIPPED_TEXT });
       return { ok: true };
     }
+    // A batch row asking for a choice the site doesn't offer, while the
+    // choice the workflow was recorded with is right there: the row's value
+    // is the problem, not the page. Pointing at something wouldn't help, so
+    // the row fails and the batch carries on.
+    if (!found.found && !found.ambiguous && this.run.trigger === 'batch' && this.fromRow(step) && step.valueTarget === 'locator'
+        && resolved.value !== undefined && resolved.recordedValue !== undefined && !sameValue(resolved.value, resolved.recordedValue)
+        && (await this.choiceCount(page, step, resolved.recordedValue)) > 0) {
+      const label = this.fieldLabel(step);
+      const asked = resolved.shownOnPage ? 'The value in the sheet' : `"${resolved.value}"`;
+      return this.dataStop(step, started, `${asked} isn't one of the choices for "${label}" on the site. Check how it's written in the sheet.`);
+    }
     if (!found.found) {
       const inList = opener && list.openNow !== undefined
         ? { opener: this.describeTarget(opener.step, opener.value), reopened: list.reopened, now: list.openNow }
@@ -1085,7 +1167,7 @@ class Replay {
       // gone. So the list is checked before: what's highlighted is what the
       // key will send.
       if (navigates && list.active !== null && !offers(list.active, pick.intended)) {
-        return this.stop(step, started, 'needs_attention', pickMismatchBefore(pick, list.active, String(step.args.key ?? 'the key')), true);
+        return this.dataStop(step, started, pickMismatchBefore(pick, list.active, String(step.args.key ?? 'the key')), pick.fromRow);
       }
     }
     // The clicked option's own words and attributes, read while it's there:
@@ -1101,14 +1183,14 @@ class Replay {
       ? { stepKey: step.stepKey, state: await expandState(found.locator) } : undefined;
     try {
       const problem = await this.perform(page, found.locator, step, resolved.value, what);
-      if (problem) return this.stop(step, started, 'needs_attention', problem, true);
+      if (problem) return this.missingChoice ? this.dataStop(step, started, problem) : this.stop(step, started, 'needs_attention', problem, true);
       if (step.action === 'fill' && (step.args.date as { calendar?: unknown } | undefined)?.calendar === true) {
         await this.closeCalendar(found.locator, step);
       }
       if (step.action === 'fill') {
         const wrong = await this.checkFill(found.locator, step, resolved, what);
         if (this.closedOrStopped()) return this.stopped(step, started);
-        if (wrong) return this.stop(step, started, 'needs_attention', wrong, true);
+        if (wrong) return this.dataStop(step, started, wrong);
       }
     } catch (err) {
       if (this.closedOrStopped()) return this.stopped(step, started);
@@ -1138,7 +1220,7 @@ class Replay {
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (!back.ok) {
         console.log(`[replay] ${this.run.id} ${step.stepKey}: typeahead pick didn't take`);
-        return this.stop(step, started, 'needs_attention', pickMismatchAfter(pick, back.shown), true);
+        return this.dataStop(step, started, pickMismatchAfter(pick, back.shown), pick.fromRow);
       }
     }
     await this.trackTypeahead(step, found.locator, resolved, pick !== undefined);
@@ -1151,7 +1233,7 @@ class Replay {
     if (step.action !== 'hover') {
       const appeared = await this.errorsAfter(page, step, errorsBefore, didPhrase(step, what));
       if (this.closedOrStopped()) return this.stopped(step, started);
-      if (appeared) return this.stop(step, started, 'needs_attention', appeared, true);
+      if (appeared) return this.dataStop(step, started, appeared);
     }
     const opened = await this.unexpectedFileDialog(step, started);
     if (opened) return opened;
@@ -1171,7 +1253,7 @@ class Replay {
       this.errorWatch = undefined;
       return `After NodeBrain ${did}, the page ${describeErrors(appeared)}. The run stopped here rather than carry on past it.`;
     }
-    this.errorWatch = { pageAlias: step.pageAlias, before, did, fileWords };
+    this.errorWatch = { pageAlias: step.pageAlias, before, did, fileWords, fromRow: this.fromRow(step) };
     return undefined;
   }
 
@@ -1224,7 +1306,7 @@ class Replay {
         ? `${asked} matches ${hits.length} choices in ${listWhat}: ${listed(hits)}. The run stopped here rather than pick one. Give the choice as the list shows it.`
         : `${asked} isn't one of the choices in ${listWhat}. ${texts.length ? `It offered ${listed(texts.map((_, i) => i))}.` : 'It offered nothing.'} The run stopped here rather than guess.`;
       console.log(`[replay] ${this.run.id} ${step.stepKey}: typeahead pick found ${hits.length} matching choices of ${texts.length}`);
-      return this.stop(step, started, 'needs_attention', error, true);
+      return this.dataStop(step, started, error, this.fromRow(step) || !!box?.fromRow);
     }
     const option = options.nth(hits[0]);
     const chosen = texts[hits[0]];
@@ -1249,13 +1331,13 @@ class Replay {
       }, tagsBefore);
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (!back.ok) {
-        const pick: Pick = { kind: 'option', field: box.el, fieldWhat: box.what, intended: chosen, secret };
-        return this.stop(step, started, 'needs_attention', pickMismatchAfter(pick, back.shown), true);
+        const pick: Pick = { kind: 'option', field: box.el, fieldWhat: box.what, intended: chosen, secret, fromRow: this.fromRow(step) || box.fromRow };
+        return this.dataStop(step, started, pickMismatchAfter(pick, back.shown), pick.fromRow);
       }
     }
     const appeared = await this.errorsAfter(page, step, errorsBefore, `picked ${secret ? 'the choice' : `"${chosen}"`} in ${listWhat}`);
     if (this.closedOrStopped()) return this.stopped(step, started);
-    if (appeared) return this.stop(step, started, 'needs_attention', appeared, true);
+    if (appeared) return this.dataStop(step, started, appeared, this.fromRow(step) || !!box?.fromRow);
     const opened = await this.unexpectedFileDialog(step, started);
     if (opened) return opened;
     this.record(step, 'ok', started);
@@ -1271,6 +1353,8 @@ class Replay {
     if (!appeared.length) return undefined;
     console.log(`[replay] ${this.run.id} ${step.stepKey}: the page showed an error message after the previous step`);
     this.errorWatch = undefined;
+    // Turned down over the previous step's value from the row.
+    if (watch.fromRow) this.dataProblem = true;
     return `After NodeBrain ${watch.did} (the step before this one), the page ${describeErrors(appeared)}. The run stopped here, before going on.`;
   }
 
@@ -1343,12 +1427,12 @@ class Replay {
       const sameBox = !!step.locator && step.locator === box.locator;
       if (!sameBox || (key !== 'Enter' && key !== 'Tab') || modifierKeys(step.args.modifiers).length) return undefined;
       if (box.typed === undefined || box.typed === '' || box.moved) return undefined;
-      return { kind: 'key', field: el, fieldWhat: box.what, intended: box.typed, secret: box.secret };
+      return { kind: 'key', field: el, fieldWhat: box.what, intended: box.typed, secret: box.secret, fromRow: box.fromRow };
     }
     if (step.action === 'click' && step.fingerprint.role === 'option') {
       const intended = step.valueTarget === 'locator' ? resolved.value : step.fingerprint.name;
       if (!intended?.trim() || intended.includes(WORKFLOW_VALUE_PLACEHOLDER)) return undefined;
-      return { kind: 'option', field: box.el, fieldWhat: box.what, intended, typed: box.typed, secret: resolved.shownOnPage || box.secret };
+      return { kind: 'option', field: box.el, fieldWhat: box.what, intended, typed: box.typed, secret: resolved.shownOnPage || box.secret, fromRow: this.fromRow(step) || box.fromRow };
     }
     return undefined;
   }
@@ -1362,13 +1446,14 @@ class Replay {
     const same = box && box.locator === step.locator && box.pageAlias === step.pageAlias ? box : undefined;
     if (!same && !step.args.typeahead && !(await isTypeahead(el))) return;
     const next: TypeaheadBox = same ?? {
-      pageAlias: step.pageAlias, locator: step.locator, el, moved: false, secret: false,
+      pageAlias: step.pageAlias, locator: step.locator, el, moved: false, secret: false, fromRow: false,
       what: this.describeTarget(step, resolved.value),
     };
     if (step.action === 'fill') {
       next.typed = resolved.value;
       next.moved = false;
       next.secret = resolved.shownOnPage;
+      next.fromRow = this.fromRow(step);
     } else if (step.action === 'press') {
       next.moved = true; // a key other than the pick: an arrow, Backspace…
     }
@@ -1435,6 +1520,7 @@ class Replay {
         ).catch(() => [] as { label: string; value: string }[]);
         const missing = wanted.filter((w) => !options.some((o) => (byLabel ? o.label === w.trim() : o.value === w)));
         if (missing.length) {
+          this.missingChoice = this.fromRow(step);
           return `${capitalise(what)} has no choice called "${missing.join('", "')}".`;
         }
         await el.selectOption(byLabel ? wanted.map((label) => ({ label: label.trim() })) : wanted, { timeout });
@@ -1489,12 +1575,12 @@ class Replay {
     this.signal.addEventListener('abort', onEnd);
     browser?.on('disconnected', onEnd);
     if (this.signal.aborted || this.browserGone) ended.abort();
-    // The person may need a file dialog of their own (Attach it myself, a
+    // The person may need a file dialog of their own (Attach it later, a
     // step done by hand): while caught, none would open for them.
     const catching = this.catchingFileDialogs;
     this.catchFileDialogs(false);
     try {
-      const done = await requestTakeControl({ runId: this.run.id, title: this.workflow.name, reason }, ended.signal);
+      const done = await requestTakeControl({ runId: this.run.id, title: workflowTitle(this.workflow, this.site), reason }, ended.signal);
       if (this.browserGone) return 'stopped';
       return done ? 'done' : 'stopped';
     } finally {
@@ -2014,7 +2100,7 @@ function verbPhrase(step: WorkflowStep, what: string): string {
 }
 
 // What a step did, for "After NodeBrain …, the page showed …".
-function didPhrase(step: WorkflowStep, what: string): string {
+export function didPhrase(step: WorkflowStep, what: string): string {
   switch (step.action) {
     case 'fill': return `typed into ${what}`;
     case 'select': return `made a choice in ${what}`;

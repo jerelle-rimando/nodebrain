@@ -6,6 +6,7 @@ import { api } from '../../utils/api';
 import { useStore } from '../../stores/appStore';
 import { RunFormScreen } from '../workflows/RunFormScreen';
 import { RunView } from '../workflows/RunView';
+import { BatchScreen } from '../workflows/BatchScreen';
 import { OPEN_STATES, RecordButton, StartRecordingDialog } from '../workflows/RecordControls';
 import { SiteChatPanel, SiteIcon, SitePicker, type PickerSite } from '../workflows/SiteChatPanel';
 import { useAiSetup } from '../../utils/aiSetup';
@@ -16,7 +17,8 @@ import { useAiSetup } from '../../utils/aiSetup';
 type Screen =
   | { name: 'list' }
   | { name: 'form'; workflowId: string; error?: string }
-  | { name: 'run'; workflowId: string; runId: string };
+  | { name: 'batch'; workflowId: string }
+  | { name: 'run'; workflowId: string; runId: string; fromBatch?: boolean };
 
 const SITE_KEY = 'nb_workflows_site';
 // The site chat open ('1') or folded to a strip ('0'), once the person has
@@ -139,6 +141,16 @@ export function Dashboard() {
         initialError={screen.error}
         onBack={() => setScreen({ name: 'list' })}
         onStarted={(runId) => setScreen({ name: 'run', workflowId: screen.workflowId, runId })}
+        onBatch={() => setScreen({ name: 'batch', workflowId: screen.workflowId })}
+      />
+    );
+  } else if (screen.name === 'batch') {
+    runScreen = (
+      <BatchScreen
+        key={screen.workflowId}
+        workflowId={screen.workflowId}
+        onBack={() => setScreen({ name: 'form', workflowId: screen.workflowId })}
+        onOpenRun={(runId) => setScreen({ name: 'run', workflowId: screen.workflowId, runId, fromBatch: true })}
       />
     );
   } else if (screen.name === 'run') {
@@ -147,7 +159,7 @@ export function Dashboard() {
         key={screen.runId}
         workflowId={screen.workflowId}
         runId={screen.runId}
-        onBack={() => setScreen({ name: 'list' })}
+        onBack={() => setScreen(screen.fromBatch ? { name: 'batch', workflowId: screen.workflowId } : { name: 'list' })}
         onRunAgain={() => setScreen({ name: 'form', workflowId: screen.workflowId })}
       />
     );

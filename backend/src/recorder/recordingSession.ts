@@ -639,7 +639,13 @@ class RecordingSession {
   private absorbUploadOpeners(step: CapturedStep): CapturedStep | undefined {
     const before = () => [...this.steps].reverse().find((s) => !s.picked);
     const leaves = (s: CapturedStep) => s.signals.some((g) => g.name === 'navigation' || g.name === 'popup');
-    const opens = (s: CapturedStep) => s.action === 'click'
+    // A choice picked from a list never opens a file dialog (a menu item,
+    // like "Upload file", can). When the file
+    // box itself was clicked (not recorded), the click before it is often
+    // one: demoqa's Subjects pick, absorbed here, was then never replayed
+    // (2026-12-10).
+    const choice = (s: CapturedStep) => s.fingerprint.role === 'option' || /(^|>> )internal:role=option\[/.test(s.locator ?? '');
+    const opens = (s: CapturedStep) => (s.action === 'click' && !choice(s))
       || (s.action === 'press' && !s.args.modifiers && (s.args.key === 'Enter' || s.args.key === ' '));
     const recorded = this.steps.filter((s) => !s.picked);
     let i = recorded.length - 1;
