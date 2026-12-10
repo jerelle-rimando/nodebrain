@@ -15,7 +15,7 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 
 - Workflows can now attach files. When you attach a file while recording, by clicking a **Choose file** button, a link or an upload area, the recording keeps it as a step that attaches a file. Before, that step was recorded wrongly and the run stopped there.
 - The review lists these steps under **Files it attaches**. NodeBrain never keeps the file itself or where it was on your computer, so each run asks for the file again.
-- On the run form, each of these steps has **Choose file**. The picker shows the kinds of file the site's upload box asks for, such as PDF, when the site says. You can also choose **Attach it myself when the run gets there**: the run stops at that step, you attach the file in the browser window and press **Done**, and the run carries on.
+- On the run form, each of these steps has **Choose file**. The picker shows the kinds of file the site's upload box asks for, such as PDF, when the site says. You can also choose **Attach it later**: the run stops at that step, you attach the file in the browser window and press **Done**, and the run carries on.
 - If a site turns a file down, for example because it isn't a PDF, the run stops at that step and shows the site's message, instead of carrying on.
 - If the file you chose has been moved or deleted before the run starts, NodeBrain tells you and doesn't start the run.
 - If NodeBrain can't attach the file on a page, the run stops at that step and you can choose **I'll do this step myself**.
@@ -29,6 +29,30 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - Dropdowns built with some web toolkits got class names that change when you click them. Recordings now find those dropdowns by their own name on the page, so a run no longer clicks State when it meant City. Workflows recorded before this keep their old steps: record them again, or fix the steps by pointing when they stop.
 - A date picked on a calendar is now recorded as one date that the run form asks for, when the date box also takes typing. Write the date any common way, such as 2001-03-15 or 15 March 2001, and the run types it the way the site shows dates. When the recorded date doesn't show whether the site writes the day or the month first, such as 03/12/2001, the review asks you. When the box doesn't take typing, the calendar clicks are kept and the review says that every run picks the same date.
 - Pointing at a choice in a dropdown that closes when you click elsewhere now works. Open the list in the browser, then press **Point at it** on the bar at the bottom of the page, or press F2.
+
+### Running from a spreadsheet
+
+- A workflow can now run once for every row of a spreadsheet. On the run form, choose **Run from a spreadsheet**, then the sheet (.xlsx or .csv) and, when the workflow attaches files, the folder they're in. Row 1 holds the column names.
+- NodeBrain matches columns to the run form's boxes by their names. You can change any of them, and you choose which column names each row on screen. It shows the first three rows exactly as they'll be typed before anything runs.
+- Before the first row runs, NodeBrain checks every row's file and lists any that are missing from the folder. Those rows don't run; the others do.
+- Rows run one after another. A row with a problem in its data, such as a choice the site doesn't have or a date NodeBrain can't read, is marked failed with the reason, and the batch carries on. A step that stops working waits for you to fix it as usual, and the rows after it use the fix. If it isn't fixed, or two rows in a row stop at the same step, the batch pauses.
+- You can pause or stop a batch. Both let the row that's running finish first.
+- Each row's result goes to a new file next to your spreadsheet, **<sheet name> – NodeBrain results <date>.csv**. Your spreadsheet itself is never changed, and secret columns are never written. If the results file is open in Excel, the batch keeps going and NodeBrain updates the file once you close it.
+- Numbers keep their leading zeros, such as 00123, and dates in .xlsx files are typed the way the site writes dates. Older .xls files aren't read: save them as .xlsx first.
+- If NodeBrain closes while a row is running, that row comes back as **Unsure**: NodeBrain doesn't know whether the site got it, so it never runs it again by itself. It shows the last step it finished and a picture of how far it got, and you choose **It went through**, **Run it again** or **Skip it**. Resuming never runs a row that's done or skipped.
+- If you change the spreadsheet before resuming, NodeBrain matches rows by what's in them, not their row number, and asks before running any row it doesn't recognise.
+
+### Run form
+
+- The run form is laid out again in one column. **Run from a spreadsheet** and **Paste a spreadsheet row** are at the top. The boxes are under **Or do it manually**, closed until you open them or paste a row.
+- **Attach it myself when the run gets there** is now **Attach it later**.
+
+### Workflow names
+
+- New recordings are named after the task, such as **Get a quote**. The site shows on the line under the name instead of in it.
+- Workflows named by NodeBrain before this show without the site at the front. Names you typed or changed are shown exactly as you wrote them.
+- A box whose only name was an example in it, such as **name@example.com**, is now named after the label in its row, such as **Email**.
+- When you attach a file right after picking a choice from a list, the choice is no longer lost from the recording.
 
 ## 0.6.0 (2026-12-01)
 
