@@ -14,6 +14,7 @@ import {
 } from '../db/workflowRepository';
 import { getCredentialValue } from '../vault/credentialVault';
 import { launchBrowser, closeBrowser, minimizeWindow, BrowserNotFoundError, type LaunchedBrowser } from '../recorder/browserLauncher';
+import { RunCursor } from './runCursor';
 import { listRecordings } from '../recorder/recordingSession';
 import { siteKeyToFolderName } from '../recorder/siteIdentity';
 import { captureSiteLook, isDefaultSiteName, siteIconFile } from '../recorder/siteLook';
@@ -379,6 +380,7 @@ export function startRun(
       replay.finish('failed', { error: 'Something went wrong inside NodeBrain while running this workflow.' });
     })
     .finally(async () => {
+      await replay.endCursor().catch(() => {});
       await closeRunBrowser(entry);
       releaseSiteBrowser(site.siteKey, run.id);
       active.delete(run.id);
@@ -537,6 +539,12 @@ class Replay {
   // row NodeBrain was closed in the middle of shows how far it got.
   private progressBusy = false;
   private progressAt = 0;
+  // The pointer drawn on the page while the window is showing (runCursor.ts).
+  private cursor = new RunCursor({
+    shown: () => !!this.entry.shown,
+    browser: () => this.entry.launched?.browser,
+    context: () => this.context,
+  });
 
   constructor(
     private run: WorkflowRun, private workflow: Workflow, private site: SiteAgent,
@@ -556,6 +564,16 @@ class Replay {
   }
 
   private get signal(): AbortSignal { return this.entry.controller.signal; }
+
+  // The end of the run, before the window closes: the cursor fades out.
+  async endCursor(): Promise<void> {
+    await this.cursor.end();
+    const drawn = this.cursor.log.filter((l) => l.drew !== 'not showing');
+    if (drawn.length) {
+      const ms = drawn.map((l) => l.ms);
+      console.log(`[replay] ${this.run.id}: cursor drawn for ${drawn.length} step(s): ${Math.round(ms.reduce((a, b) => a + b, 0) / ms.length)} ms each on average, ${Math.max(...ms)} ms at most`);
+    }
+  }
 
   // Removes every secret this run has seen from text about to be written.
   redact(text: string): string {
@@ -827,7 +845,9 @@ class Replay {
     }
     const file = path.join(dir, name ?? 'final.png');
     const failures: string[] = [];
-    const ok = await takeFinalPicture(page, this.context, file, !!this.entry.shown, !this.credentialFilled, failures)
+    const context = this.context;
+    // Never in a picture: the cursor is taken out first and put back after.
+    const ok = await this.cursor.suspend(() => takeFinalPicture(page, context, file, !!this.entry.shown, !this.credentialFilled, failures))
       .catch((err: unknown) => { failures.push(`unexpected: ${err instanceof Error ? err.message : String(err)}`); return false; });
     if (!ok) {
       console.log(`[replay] ${this.run.id}: no ${name === PROGRESS_NEXT ? 'progress' : name ? 'failure' : 'final'} picture (window ${this.entry.shown ? 'showing' : 'minimized'}${this.credentialFilled ? ', saved sign-in used: no page copy' : ''})`);
@@ -1181,6 +1201,9 @@ class Replay {
     this.expectDialog = step.signals.some((s) => s.name === 'dialog');
     this.clickedFrom = step.action === 'click' && !navigates
       ? { stepKey: step.stepKey, state: await expandState(found.locator) } : undefined;
+    // The cursor goes to it first, when the window is showing (runCursor.ts).
+    await this.cursor.aim(page, found.locator);
+    if (this.closedOrStopped()) return this.stopped(step, started);
     try {
       const problem = await this.perform(page, found.locator, step, resolved.value, what);
       if (problem) return this.missingChoice ? this.dataStop(step, started, problem) : this.stop(step, started, 'needs_attention', problem, true);
@@ -1313,6 +1336,8 @@ class Replay {
     const optionSource = (await option.evaluate((el: any) => String(el.outerHTML ?? ''), undefined, { timeout: 500 }).catch(() => '')).toLowerCase();
     const tagsBefore = box ? await controlShows(box.el, chosen) : undefined;
     const errorsBefore = await readPageErrors(page);
+    await this.cursor.aim(page, option);
+    if (this.closedOrStopped()) return this.stopped(step, started);
     try {
       await option.click({ timeout: ACTION_TIMEOUT_MS });
     } catch (err) {
@@ -1564,6 +1589,8 @@ class Replay {
   private async pause(step: WorkflowStep, page: Page, reason: string): Promise<'done' | 'stopped' | 'unattended'> {
     if (this.run.trigger === 'schedule') return 'unattended';
     this.entry.shown = true;
+    // The person uses their own pointer now.
+    await this.cursor.personHasWindow();
     await page.bringToFront().catch(() => {});
     console.log(`[replay] ${this.run.id} ${step.stepKey}: waiting for the person in the browser`);
     // The wait also ends when the window goes: closed by the person, or the
@@ -1582,6 +1609,7 @@ class Replay {
     try {
       const done = await requestTakeControl({ runId: this.run.id, title: workflowTitle(this.workflow, this.site), reason }, ended.signal);
       if (this.browserGone) return 'stopped';
+      if (done && !this.closedOrStopped()) await this.cursor.back(page);
       return done ? 'done' : 'stopped';
     } finally {
       this.signal.removeEventListener('abort', onEnd);
@@ -1775,7 +1803,7 @@ class Replay {
     } catch {
       return undefined;
     }
-    const ok = await page.screenshot({ path: file, timeout: 5_000 }).then(() => true, () => false);
+    const ok = await this.cursor.suspend(() => page.screenshot({ path: file, timeout: 5_000 }).then(() => true, () => false));
     return ok ? file : undefined;
   }
 
@@ -1929,7 +1957,9 @@ class Replay {
     replayEvents.emit('run:needs_repair', getRunById(this.run.id));
     console.log(`[replay] ${this.run.id} ${step.stepKey}: holding the window for a repair`);
 
-    // The window is the person's while it's held: their own file dialogs open.
+    // The window is the person's while it's held: their own file dialogs
+    // open, and no cursor is drawn over their pointer.
+    await this.cursor.personHasWindow();
     const catching = this.catchingFileDialogs;
     this.catchFileDialogs(false);
     const repaired = await new Promise<{ steps: WorkflowStep[]; how: RepairResume } | null>((resolve) => {
@@ -1963,6 +1993,7 @@ class Replay {
     if (!repaired) return null;
     updateRunStatus(this.run.id, 'running');
     replayEvents.emit('run:resumed', getRunById(this.run.id));
+    await this.cursor.back(page);
     return repaired;
   }
 
