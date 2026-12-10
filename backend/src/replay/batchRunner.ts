@@ -376,7 +376,7 @@ export async function resumeBatch(batchId: string, newRows?: 'run' | 'leave'): P
       ...change.newRows.map((row) => (newRows === 'run'
         ? { rowNumber: row.rowNumber, rowHash: rowHash(fields, batch.mapping, row), status: 'pending' as const }
         : { rowNumber: row.rowNumber, rowHash: rowHash(fields, batch.mapping, row), status: 'skipped' as const, outcome: 'changed' as const,
-          reason: 'Left out: this row changed in the sheet after the batch started, and you chose not to run it.', finishedAt: at })),
+          reason: 'Left out: this row is new or changed in the sheet since the batch started, and you chose not to run it.', finishedAt: at })),
     ].sort((a, b) => a.rowNumber - b.rowNumber);
     const matchedIds = new Set(change.matched.map((m) => m.old.id));
     replaceBatchRows(batchId, rows, current.filter((r) => !matchedIds.has(r.id) && r.status !== 'pending').map((r) => r.id));
@@ -834,8 +834,10 @@ export function rowPicture(runId: string): { file: string; note: string } | unde
   if (fs.existsSync(progress)) {
     let shown: number | undefined;
     try { shown = JSON.parse(fs.readFileSync(path.join(dir, PROGRESS_STEP), 'utf8')).step; } catch { /* no note */ }
-    const which = typeof shown === 'number' ? `This picture is from step ${shown}. ` : '';
-    return { file: progress, note: `${which}This picture may be from a few steps before NodeBrain stopped. ${check}` };
+    const note = typeof shown === 'number'
+      ? `This picture is from step ${shown}, and may be from a few steps before NodeBrain stopped.`
+      : 'This picture may be from a few steps before NodeBrain stopped.';
+    return { file: progress, note: `${note} ${check}` };
   }
   const final = path.join(dir, 'final.png');
   if (fs.existsSync(final)) return { file: final, note: `This picture is from when the run ended. ${check}` };
