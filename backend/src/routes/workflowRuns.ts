@@ -17,7 +17,7 @@ export const workflowRunsRouter = Router();
 
 // A file input's value is never a path: a token from the app's file picker
 // (Electron main registered the path on the backend's private channel), or
-// "the person attaches it". A plain string for a file input is refused by
+// "the person attaches it" (Attach it later). A plain string for a file input is refused by
 // startRun, whoever sends it (the form, the chat, anything local).
 const fileChoice = z.union([
   z.object({ fileToken: z.string().min(1).max(200) }).strict(),

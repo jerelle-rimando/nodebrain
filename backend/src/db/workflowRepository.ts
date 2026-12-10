@@ -28,7 +28,7 @@ const VALUE_SOURCES: readonly WorkflowValueSource[] = ['none', 'literal', 'field
 const VALUE_TARGETS: readonly WorkflowValueTarget[] = ['text', 'option', 'locator', 'file'];
 const VERSION_REASONS: readonly WorkflowVersionReason[] = ['recorded', 'repair', 'optional', 'edit', 'rollback'];
 const FIELD_KINDS: readonly WorkflowFieldKind[] = ['text', 'option', 'file'];
-const RUN_TRIGGERS: readonly WorkflowRunTrigger[] = ['manual', 'schedule', 'chat'];
+const RUN_TRIGGERS: readonly WorkflowRunTrigger[] = ['manual', 'schedule', 'chat', 'batch'];
 const RUN_STATUSES: readonly WorkflowRunStatus[] = [
   'pending', 'running', 'completed', 'completed_with_skips', 'completed_with_fixes', 'failed', 'cancelled', 'needs_attention',
 ];
@@ -313,6 +313,8 @@ function deleteWorkflowRows(workflowId: string): void {
   dbRun('DELETE FROM workflow_versions WHERE workflow_id = ?', [workflowId]);
   dbRun('DELETE FROM workflow_fields WHERE workflow_id = ?', [workflowId]);
   dbRun('DELETE FROM workflow_icons WHERE workflow_id = ?', [workflowId]);
+  dbRun('DELETE FROM workflow_batch_rows WHERE batch_id IN (SELECT id FROM workflow_batches WHERE workflow_id = ?)', [workflowId]);
+  dbRun('DELETE FROM workflow_batches WHERE workflow_id = ?', [workflowId]);
   dbRun('DELETE FROM workflows WHERE id = ?', [workflowId]);
 }
 
@@ -842,12 +844,23 @@ export function getRunSteps(runId: string): WorkflowRunStep[] {
 // Startup reconciliation, same reasoning as reconcileOrphanedTasks: a run
 // still 'running' or 'pending' at startup can't be live. Not wired into
 // index.ts yet; that belongs with the engine.
+// A batch row's run (trigger 'batch') gets its own words: whether the site
+// got it isn't known, and the batch row (now 'unsure', see
+// reconcileBatchRows, which runs first) is what decides what happens next.
+// Nothing retries a run from here either way.
 export function reconcileOrphanedRuns(): number {
   const stale = dbAll<{ id: string }>("SELECT id FROM workflow_runs WHERE status IN ('running', 'pending')");
   if (stale.length === 0) return 0;
-  dbRun(
-    "UPDATE workflow_runs SET status='failed', error=?, finished_at=? WHERE status IN ('running', 'pending')",
-    ['Interrupted — NodeBrain stopped before this finished.', now()],
-  );
+  const at = now();
+  dbTransaction(() => {
+    dbRun(
+      "UPDATE workflow_runs SET status='failed', error=?, finished_at=? WHERE status IN ('running', 'pending') AND trigger = 'batch'",
+      ["NodeBrain closed while this was running, so it isn't known whether the site got it.", at],
+    );
+    dbRun(
+      "UPDATE workflow_runs SET status='failed', error=?, finished_at=? WHERE status IN ('running', 'pending')",
+      ['Interrupted — NodeBrain stopped before this finished.', at],
+    );
+  });
   return stale.length;
 }
