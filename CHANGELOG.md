@@ -61,6 +61,10 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - A box whose only name was an example in it, such as **name@example.com**, is now named after the label in its row, such as **Email**.
 - When you attach a file right after picking a choice from a list, the choice is no longer lost from the recording.
 
+### Fixes
+
+- Fixed: the "Reconnecting to NodeBrain…" message could stay on screen even though the app was working, and live updates could stop after the background service restarted.
+
 ## 0.6.0 (2026-12-01)
 
 ### Use NodeBrain without AI
