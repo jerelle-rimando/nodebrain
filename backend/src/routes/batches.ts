@@ -63,7 +63,8 @@ batchesRouter.patch('/batches/:id', (req: Request, res: Response) => {
 });
 
 batchesRouter.post('/batches/:id/start', (req: Request, res: Response) => {
-  send(res, async () => { await startBatch(req.params.id); return batchView(req.params.id); });
+  // { rows?: number[] }: the sheet row numbers the person picked.
+  send(res, async () => { await startBatch(req.params.id, (req.body ?? {}).rows); return batchView(req.params.id); });
 });
 
 batchesRouter.post('/batches/:id/pause', (req: Request, res: Response) => {

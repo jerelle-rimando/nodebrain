@@ -605,11 +605,12 @@ export type BatchRowStatus = 'pending' | 'running' | 'done' | 'failed' | 'unsure
 //     (held for a fix that didn't come: the batch paused), failed (anything
 //     else), stopped (the person stopped that row's run)
 //   skipped: by_person, changed (the sheet changed and the person left it out),
-//     not_in_sheet (no longer in the sheet)
+//     not_in_sheet (no longer in the sheet), not_picked (left unticked when it
+//     started, or a row that couldn't run: its reason says why)
 export type BatchRowOutcome =
   | 'completed' | 'completed_with_fixes' | 'completed_with_skips' | 'went_through'
   | 'data' | 'needs_attention' | 'failed' | 'stopped'
-  | 'by_person' | 'changed' | 'not_in_sheet'
+  | 'by_person' | 'changed' | 'not_in_sheet' | 'not_picked'
   // Its run stopped at or after a step that may have sent the form: unsure,
   // never run again by itself (batchRunner.ts, mayHaveSent.ts).
   | 'may_have_sent';
@@ -634,6 +635,18 @@ export interface BatchPreviewCell {
 export interface BatchPreviewRow {
   rowNumber: number; // the sheet's own row number (2 is the first under the header)
   cells: BatchPreviewCell[];
+  // Why this row can't run, found before anything runs (a date that can't be
+  // read, a file missing or turned down, a required cell left empty), with
+  // what to do about it. Such a row can't be picked.
+  problem?: string;
+}
+
+// The files the sheet names, checked in the chosen folder (every file box has
+// a column and the folder is chosen).
+export interface BatchFileCheck {
+  found: number;
+  missing: number; // not in the folder
+  refused: number; // there, but can't be attached (a shortcut, a folder…)
 }
 
 // A file cell that can't be attached, found before the first row runs.
@@ -682,6 +695,10 @@ export interface BatchView {
   idColumn?: string;
   rowCount: number;
   preview: BatchPreviewRow[];
+  // While setting up: every row of the sheet, as it will be typed. The
+  // person picks which of them run.
+  sheetRows: BatchPreviewRow[];
+  fileCheck?: BatchFileCheck;
   fileProblems: BatchFileProblem[];
   blockers: string[]; // what keeps it from starting, in plain words
   rows: BatchRowView[];

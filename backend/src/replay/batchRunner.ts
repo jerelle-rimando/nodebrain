@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
-  BatchColumn, BatchFileProblem, BatchMapping, BatchPreviewRow, BatchRowOutcome, BatchRowStatus, BatchRowView,
+  BatchColumn, BatchFileCheck, BatchFileProblem, BatchMapping, BatchPreviewRow, BatchRowOutcome, BatchRowStatus, BatchRowView,
   BatchSheetChange, BatchView, RunInputValue, WorkflowField, WorkflowRun,
 } from '../../shared-types';
 import { getDataDir } from '../db/database';
@@ -145,7 +145,10 @@ export function rowHash(fields: WorkflowField[], mapping: BatchMapping, row: She
 }
 
 // What a run gets for one box from one row, or the problem with it.
-type CellUse = { value: string; shown: string; file?: { path: string; name: string } } | { problem: string; shown: string };
+// A problem says where it's put right: in the sheet, or in the folder (a
+// file missing or turned down there). missing: the file isn't in the folder.
+type CellUse = { value: string; shown: string; file?: { path: string; name: string } }
+  | { problem: string; shown: string; fix?: 'sheet' | 'folder'; missing?: boolean };
 
 function useCell(facts: FieldFacts, raw: string, folder: string | undefined): CellUse {
   const { field, dateFormat } = facts;
@@ -154,17 +157,20 @@ function useCell(facts: FieldFacts, raw: string, folder: string | undefined): Ce
     if (!value) return { problem: `There's no file name in the "${field.label}" column.`, shown: '' };
     if (!folder) return { problem: 'Choose the folder the files are in.', shown: value };
     const check = resolveInFolder(folder, value);
-    if (!check.ok) return { problem: describeBatchFile(check.reason, value, field.label), shown: value };
+    if (!check.ok) {
+      const inSheet = check.reason === 'not-a-name';
+      return { problem: describeBatchFile(check.reason, value, field.label), shown: value, fix: inSheet ? 'sheet' : 'folder', missing: check.reason === 'missing' || check.reason === 'outside-folder' };
+    }
     return { value, shown: check.name, file: { path: check.path, name: check.name } };
   }
   const shown = field.secret ? (value ? '••••••' : '') : value;
   if (value && dateFormat) {
     const dated = rewriteDate(value, dateFormat);
-    if (!dated.ok) return { problem: field.secret ? "NodeBrain can't read this date." : dated.why, shown };
+    if (!dated.ok) return { problem: field.secret ? "NodeBrain can't read this date." : dated.why, shown, fix: 'sheet' };
     return { value, shown: field.secret ? shown : dated.text };
   }
   if (value && field.choices?.length && !field.secret && !field.choices.some((c) => norm(c) === norm(value))) {
-    return { problem: `"${value}" isn't one of the answers: ${field.choices.join(', ')}.`, shown };
+    return { problem: `"${value}" isn't one of the answers: ${field.choices.join(', ')}.`, shown, fix: 'sheet' };
   }
   return { value, shown };
 }
@@ -304,25 +310,69 @@ function fileProblems(batch: Batch, facts: FieldFacts[], sheet: Sheet): BatchFil
   return out;
 }
 
+// One row as the run will use it, checked before anything runs: each mapped
+// box's value as it will be typed, and why the row can't run, if it can't.
+// Only what's known in advance: a choice the site's list doesn't have is
+// found when the run gets there, as before.
+function checkRow(batch: Batch, facts: FieldFacts[], row: SheetRow): BatchPreviewRow & { files: BatchFileCheck } {
+  const files: BatchFileCheck = { found: 0, missing: 0, refused: 0 };
+  const problems: string[] = [];
+  const fixes = new Set<'sheet' | 'folder'>();
+  const cells = facts.filter((f) => batch.mapping[f.field.key]).map((f) => {
+    const col = batch.mapping[f.field.key];
+    const raw = row.cells[col] ?? '';
+    if (!raw.trim()) {
+      if (!f.field.required) return { field: f.field.key, shown: '' };
+      problems.push(`The "${col}" cell is empty, and "${f.field.label}" needs a value.`);
+      fixes.add('sheet');
+      return { field: f.field.key, shown: '', problem: 'Empty' };
+    }
+    // Files are looked for once the folder is chosen.
+    if (f.field.kind === 'file' && !batch.folder) return { field: f.field.key, shown: raw.trim() };
+    const use = useCell(f, raw, batch.folder);
+    if (f.field.kind === 'file') {
+      if (!('problem' in use)) files.found++;
+      else if (use.missing) files.missing++;
+      else files.refused++;
+    }
+    if (!('problem' in use)) return { field: f.field.key, shown: use.shown };
+    // "… isn't a date NodeBrain can read." without how to write it: the fix is said once, after.
+    problems.push(use.problem.replace(/^(".*" isn't a date NodeBrain can read\.) Write it like .*$/, '$1'));
+    fixes.add(use.fix ?? 'sheet');
+    return { field: f.field.key, shown: use.shown, problem: use.problem };
+  });
+  const fixWords = [
+    ...(fixes.has('sheet') ? ['Fix it in the sheet, then pick the file again.'] : []),
+    ...(fixes.has('folder') ? ['Put the file in the folder, then choose the folder again.'] : []),
+  ];
+  return { rowNumber: row.rowNumber, cells, files, ...(problems.length ? { problem: [...problems, ...fixWords].join(' ') } : {}) };
+}
+
 // ── Starting, pausing, stopping ─────────────────────────────────────────────
 
 // Batches between Start and their rows being written: discarding one then
 // would race the rows going in.
 const starting = new Set<string>();
 
-export async function startBatch(batchId: string): Promise<void> {
+// rowNumbers: the rows the person picked (the sheet's own row numbers).
+// Only those run; the others go in the results as "Not picked". Left out:
+// every row that can run.
+export async function startBatch(batchId: string, rowNumbers?: unknown): Promise<void> {
   const batch = mustBatch(batchId);
   if (batch.status !== 'setup') throw new BatchError('This batch has already started.');
+  if (rowNumbers !== undefined && (!Array.isArray(rowNumbers) || !rowNumbers.every((n) => Number.isInteger(n)))) {
+    throw new BatchError('The rows to run were not in the expected shape.');
+  }
   if (starting.has(batchId)) throw new BatchError('This batch is starting already.');
   starting.add(batchId);
   try {
-    await startSetUpBatch(batchId, batch);
+    await startSetUpBatch(batchId, batch, rowNumbers as number[] | undefined);
   } finally {
     starting.delete(batchId);
   }
 }
 
-async function startSetUpBatch(batchId: string, batch: Batch): Promise<void> {
+async function startSetUpBatch(batchId: string, batch: Batch, rowNumbers: number[] | undefined): Promise<void> {
   let sheet: Sheet;
   try {
     sheet = await loadSheet(batch, true);
@@ -332,15 +382,20 @@ async function startSetUpBatch(batchId: string, batch: Batch): Promise<void> {
   const facts = fieldFacts(batch.workflowId);
   const blocking = blockers(batch, facts, sheet);
   if (blocking.length) throw new BatchError(blocking[0]);
-  const problems = fileProblems(batch, facts, sheet);
   const fields = facts.map((f) => f.field);
+  const checked = new Map(sheet.rows.map((r) => [r.rowNumber, checkRow(batch, facts, r)]));
+  const picked = new Set(rowNumbers ?? sheet.rows.filter((r) => !checked.get(r.rowNumber)!.problem).map((r) => r.rowNumber));
+  for (const n of picked) {
+    const c = checked.get(n);
+    if (!c) throw new BatchError(`Row ${n} isn't in the sheet anymore. Pick the file again.`);
+    if (c.problem) throw new BatchError(`Row ${n} can't run: ${c.problem}`);
+  }
+  if (!picked.size) throw new BatchError('Pick at least one row.');
   const at = new Date().toISOString();
-  const rows: NewBatchRow[] = sheet.rows.map((r) => {
-    const bad = problems.filter((p) => p.rowNumber === r.rowNumber);
-    return bad.length
-      ? { rowNumber: r.rowNumber, rowHash: rowHash(fields, batch.mapping, r), status: 'failed', outcome: 'data', reason: bad.map((p) => p.problem).join(' '), finishedAt: at }
-      : { rowNumber: r.rowNumber, rowHash: rowHash(fields, batch.mapping, r), status: 'pending' };
-  });
+  const rows: NewBatchRow[] = sheet.rows.map((r) => (picked.has(r.rowNumber)
+    ? { rowNumber: r.rowNumber, rowHash: rowHash(fields, batch.mapping, r), status: 'pending' }
+    // Not run, now or on resume. A row that couldn't run says why.
+    : { rowNumber: r.rowNumber, rowHash: rowHash(fields, batch.mapping, r), status: 'skipped', outcome: 'not_picked', reason: checked.get(r.rowNumber)!.problem, finishedAt: at }));
   replaceBatchRows(batchId, rows);
   updateBatch(batchId, { status: 'running', sheetHash: sheet.hash, startedAt: at, pausedBecause: undefined });
   writeResults(batchId);
@@ -692,6 +747,7 @@ const OUTCOME_WORDS: Partial<Record<BatchRowOutcome, string>> = {
   went_through: 'Done (you checked)',
   needs_attention: 'Needs attention',
   data: 'Failed: check the row',
+  not_picked: 'Not picked',
 };
 
 export function resultWord(r: Pick<BatchRow, 'status' | 'outcome'>): string {
@@ -777,6 +833,12 @@ export async function batchView(batchId: string): Promise<BatchView | null> {
       return { field: f.field.key, shown: use.shown, ...('problem' in use ? { problem: use.problem } : {}) };
     }),
   }));
+  const started = batch.status !== 'setup';
+  const checked = sheet && !started ? sheet.rows.map((r) => checkRow(batch, facts, r)) : [];
+  const fileBoxes = facts.filter((f) => f.field.kind === 'file');
+  const fileCheck = checked.length && fileBoxes.length && batch.folder && fileBoxes.every((f) => batch.mapping[f.field.key])
+    ? checked.reduce((t, r) => ({ found: t.found + r.files.found, missing: t.missing + r.files.missing, refused: t.refused + r.files.refused }), { found: 0, missing: 0, refused: 0 })
+    : undefined;
   const rows = getBatchRows(batchId);
   const counts = { pending: 0, running: 0, done: 0, failed: 0, unsure: 0, skipped: 0 } as Record<BatchRowStatus, number>;
   for (const r of rows) counts[r.status]++;
@@ -794,7 +856,6 @@ export async function batchView(batchId: string): Promise<BatchView | null> {
     }
     return view;
   });
-  const started = batch.status !== 'setup';
   return {
     id: batch.id,
     workflowId: batch.workflowId,
@@ -808,6 +869,8 @@ export async function batchView(batchId: string): Promise<BatchView | null> {
     idColumn: batch.idColumn,
     rowCount: sheet?.rows.length ?? rows.length,
     preview,
+    sheetRows: checked.map(({ files: _files, ...r }) => r),
+    fileCheck,
     fileProblems: sheet && !started ? fileProblems(batch, facts, sheet) : [],
     blockers: sheet && !started ? blockers(batch, facts, sheet) : [],
     rows: rowViews,
