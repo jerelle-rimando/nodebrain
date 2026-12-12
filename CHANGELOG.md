@@ -33,9 +33,10 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 ### Running from a spreadsheet
 
 - A workflow can now run once for every row of a spreadsheet. On the run form, choose **Run from a spreadsheet**, then the sheet (.xlsx or .csv) and, when the workflow attaches files, the folder they're in. Row 1 holds the column names.
-- NodeBrain matches columns to the run form's boxes by their names. You can change any of them, and you choose which column names each row on screen. It shows the first three rows exactly as they'll be typed before anything runs.
-- Before the first row runs, NodeBrain checks every row's file and lists any that are missing from the folder. Those rows don't run; the others do.
-- Rows run one after another. A row with a problem in its data, such as a choice the site doesn't have or a date NodeBrain can't read, is marked failed with the reason, and the batch carries on. A step that stops working waits for you to fix it as usual, and the rows after it use the fix. If it isn't fixed, or two rows in a row stop at the same step, the batch pauses.
+- The spreadsheet screen only asks for what NodeBrain can't work out itself. NodeBrain matches columns to the boxes by their names. When everything matches, it says so in one line, with **Change** if you want to see or change the columns. When a box has no column, such as a **Picture** box in a sheet whose column is called **Photo**, a notice asks you to choose its column, and nothing runs until you do.
+- Every row of the sheet is listed in a table, with its values exactly as they'll be typed, such as dates written the site's way. Tick the rows to run: every row that can run starts ticked. Rows you leave unticked don't run, and the results file lists them as **Not picked**.
+- Rows that can't run are caught before anything runs: a date NodeBrain can't read, a file that's missing from the folder or can't be attached, or an empty cell a box needs. Their tick box is off, the cell with the problem is marked, and a line under the table says what's wrong and how to fix it. The folder shows how many of the sheet's files it found.
+- Rows run one after another. A choice the site's list doesn't have can only be found when the run gets there: that row is marked failed with the reason, and the batch carries on. A step that stops working waits for you to fix it as usual, and the rows after it use the fix. If it isn't fixed, or two rows in a row stop at the same step, the batch pauses.
 - You can pause or stop a batch. Both let the row that's running finish first.
 - Each row's result goes to a new file next to your spreadsheet, **<sheet name> – NodeBrain results <date>.csv**. Your spreadsheet itself is never changed, and secret columns are never written. If the results file is open in Excel, the batch keeps going and NodeBrain updates the file once you close it.
 - Numbers keep their leading zeros, such as 00123, and dates in .xlsx files are typed the way the site writes dates. Older .xls files aren't read: save them as .xlsx first.
@@ -48,7 +49,8 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 
 ### Run form
 
-- The run form is laid out again in one column. **Run from a spreadsheet** and **Paste a spreadsheet row** are at the top. The boxes are under **Or do it manually**, closed until you open them or paste a row.
+- The run form is laid out again in one column. **Run from a spreadsheet** is at the top, beside **Run from a document**, which is coming soon. The boxes are under **Or do it manually**, closed until you open them.
+- **Paste a spreadsheet row** is gone: pick the rows you want from the spreadsheet itself instead.
 - **Attach it myself when the run gets there** is now **Attach it later**.
 
 ### Workflow names
