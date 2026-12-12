@@ -118,7 +118,9 @@ export const api = {
     request<import('@shared/types').BatchView>(`/batches/${batchId}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   // Only a batch none of whose rows has run; the backend refuses any other.
   discardBatch: (batchId: string) => request<{ id: string }>(`/batches/${batchId}`, { method: 'DELETE' }),
-  startBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/start`, { method: 'POST' }),
+  // rows: the sheet row numbers the person picked; only those run.
+  startBatch: (batchId: string, rows: number[]) =>
+    request<import('@shared/types').BatchView>(`/batches/${batchId}/start`, { method: 'POST', body: JSON.stringify({ rows }) }),
   pauseBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/pause`, { method: 'POST' }),
   stopBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/stop`, { method: 'POST' }),
   resumeBatch: (batchId: string, newRows?: 'run' | 'leave') =>

@@ -2,9 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Lock, Paperclip, X } from 'lucide-react';
 import type { BatchRowView, BatchView, RunForm } from '@shared/types';
 import { api } from '../../utils/api';
-import { runSubtitle } from './runFormUtils';
 import { BackLink, WorkflowHeader } from './RunFormScreen';
-import { C, focusRing, PlainButton, PlayIcon, sectionLabel, TableIcon, TickIcon } from './formDesign';
+import { C, FolderIcon, focusRing, PlainButton, PlayIcon, sectionLabel, TableIcon, TickIcon, WarningIcon } from './formDesign';
 
 // Running a workflow once per row of a spreadsheet (backend/src/replay/
 // batchRunner.ts), in the run form's design: the sheet and the folder its
@@ -32,6 +31,10 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [fresh, setFresh] = useState(false); // "Run another spreadsheet": set up a new one
+  // Rows the person unticked. Every row that can run starts ticked, for each new sheet.
+  const [unticked, setUnticked] = useState<Set<number>>(() => new Set());
+  const [showMapping, setShowMapping] = useState(false);
+  useEffect(() => { setUnticked(new Set()); setShowMapping(false); }, [batch?.id]);
 
   useEffect(() => {
     api.getRunForm(workflowId).then(setForm).catch((e) => setProblem(messageOf(e, "Couldn't load this workflow. Try again in a moment.")));
@@ -140,7 +143,6 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
     );
   }
 
-  const fileFields = form.fields.filter((f) => f.kind === 'file');
   const showSetup = !batch || batch.status === 'setup' || fresh;
   if (showSetup) {
     const b = fresh ? null : batch;
@@ -148,62 +150,91 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
       ...(fresh && batch && batch.counts.unsure > 0 ? [{ id: batch.id, sheetName: batch.sheetName, unsure: batch.counts.unsure }] : []),
       ...((fresh ? batch?.waitingElsewhere : b?.waitingElsewhere) ?? []),
     ];
-    const blockers = b ? b.blockers : ['Choose the spreadsheet.'];
-    const runnable = b ? b.rowCount - new Set(b.fileProblems.map((p) => p.rowNumber)).size : 0;
-    const ready = !!b && blockers.length === 0 && runnable > 0 && !busy;
+    // Unanswered rows elsewhere stay in reach on every screen (never out of
+    // reach because a new sheet was started).
+    const notices = waiting.length > 0 && <WaitingElsewhere items={waiting} onOpen={openBatch} />;
+
+    if (!b) {
+      // Before a file is picked: one card, nothing else.
+      return (
+        <Frame onBack={onBack} form={form} footer={null}>
+          {notices}
+          <div className="grid grid-cols-2 gap-3.5">
+            <button type="button" onClick={chooseSheet} disabled={busy}
+              className={`flex flex-col items-start gap-2.5 rounded-[14px] border p-5 text-left disabled:opacity-60 ${focusRing}`}
+              style={{ background: C.card, borderColor: C.strong }}>
+              <TableIcon size={22} />
+              <span className="text-[16px] font-semibold leading-tight text-[#F5F7FA]">Choose a spreadsheet</span>
+              <span className="text-[14px] leading-[1.5] text-[#B9C3D1]">Excel or CSV. From Google Sheets, use File, then Download, then .xlsx.</span>
+            </button>
+          </div>
+          {problem && <p role="alert" className="text-[13px] text-brain-error">{problem}</p>}
+        </Frame>
+      );
+    }
+
+    // Boxes NodeBrain couldn't match to a column, that have to have one.
+    const unmatched = form.fields.filter((f) => !b.mapping[f.key] && (f.required || f.kind === 'file'));
+    const matched = form.fields.filter((f) => b.mapping[f.key]).length;
+    const runnable = b.sheetRows.filter((r) => !r.problem).map((r) => r.rowNumber);
+    const selected = runnable.filter((n) => !unticked.has(n));
+    const otherBlocker = b.blockers.find((x) => !/^Choose (a column|the column with the file names) for /.test(x));
+    const hint = busy ? undefined
+      : unmatched.length ? `Choose a column for ${unmatched[0].label} first.`
+        : otherBlocker ?? (selected.length === 0 ? 'Pick at least one row.' : undefined);
+    const ready = !busy && !hint;
+    const setColumn = (key: string, col: string) => act(() => api.updateBatch(b.id, { mapping: { ...b.mapping, [key]: col || null } }));
     return (
       <Frame onBack={onBack} form={form} footer={(
         <>
-        <MainButton ready={ready} onClick={() => b && act(() => api.startBatch(b.id))}
-          label={busy ? 'Starting…' : b && runnable !== b.rowCount ? `Run the other ${runnable} ${runnable === 1 ? 'row' : 'rows'}` : `Run ${b ? `${b.rowCount} ${b.rowCount === 1 ? 'row' : 'rows'}` : ''}`.trim()}
-          hint={!ready && !busy ? (blockers[0] ?? (b && runnable === 0 ? 'Every row has a file problem. Fix the files, then choose the spreadsheet again.' : undefined)) : undefined}
-          error={problem} />
-        {b && (
+          <MainButton ready={ready} onClick={() => act(() => api.startBatch(b.id, selected))}
+            label={busy ? 'Starting…' : `Run ${selected.length} ${selected.length === 1 ? 'row' : 'rows'}`}
+            hint={ready ? "Rows run one after another. Your spreadsheet isn't changed." : hint}
+            error={problem} />
           <button type="button" onClick={() => discard(b)} disabled={busy}
             className={`mt-3 w-full text-center text-[14px] text-[#8E9BAE] disabled:opacity-60 ${focusRing}`}>
             Discard this batch
           </button>
-        )}
         </>
       )}>
-        {waiting.length > 0 && <WaitingElsewhere items={waiting} onOpen={openBatch} />}
-        <section className="flex flex-col gap-3.5">
-          <h2 className={sectionLabel}>Spreadsheet</h2>
-          <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">Row 1 holds the column names. Every row under it becomes its own run, one after another.</p>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <PlainButton selected={!!b} ariaPressed={!!b} onClick={chooseSheet} disabled={busy}
-              title={b ? `${b.sheetName}. Click to choose a different spreadsheet.` : undefined}>
-              {b ? <TickIcon /> : <TableIcon size={16} />}
-              <span className="truncate">{b ? b.sheetName : 'Choose spreadsheet'}</span>
-            </PlainButton>
-            {b && <RemoveButton label="Remove this spreadsheet" onClick={() => clearSheet(b)} disabled={busy} />}
+        {notices}
+        <div className="grid grid-cols-2 gap-3.5">
+          <Chip icon={<TableIcon size={20} />} name={b.sheetName}
+            status={`${b.rowCount} ${b.rowCount === 1 ? 'row' : 'rows'}`}
+            remove={<RemoveButton label="Remove this spreadsheet" onClick={() => clearSheet(b)} disabled={busy} />} />
+          {b.needsFolder && (b.folderName ? (
+            <Chip icon={<FolderIcon size={20} />} name={b.folderName} status={folderStatus(form, b)}
+              remove={<RemoveButton label="Remove this folder" onClick={() => clearFolder(b)} disabled={busy} />} />
+          ) : (
+            <button type="button" onClick={chooseFolder} disabled={busy}
+              className={`flex items-center gap-3 rounded-[12px] border py-3 pl-4 pr-[10px] text-left disabled:opacity-60 ${focusRing}`}
+              style={{ background: C.card, borderColor: C.quiet }}>
+              <FolderIcon size={20} />
+              <span className="text-[15px] font-semibold leading-tight text-[#F5F7FA]">Choose the folder your files are in</span>
+            </button>
+          ))}
+        </div>
+
+        {unmatched.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-2 text-[14px] text-[#B9C3D1]">
+            <TickIcon />
+            <span>{matched === form.fields.length
+              ? `All ${matched} ${matched === 1 ? 'box' : 'boxes'} matched a column.`
+              : `${matched} of ${form.fields.length} boxes matched a column. The others are optional and stay empty.`}</span>
+            <button type="button" aria-expanded={showMapping} onClick={() => setShowMapping((v) => !v)}
+              className={`font-medium text-[#4A9EFF] ${focusRing}`}>Change</button>
           </div>
-          {b?.sheetTab && <p className="text-[13px] text-[#8E9BAE]">NodeBrain reads its first sheet, "{b.sheetTab}".</p>}
-          {b && <p className="text-[13px] text-[#8E9BAE]">{b.rowCount} {b.rowCount === 1 ? 'row' : 'rows'} to run.</p>}
-        </section>
-
-        {fileFields.length > 0 && b && (
-          <section className="flex flex-col gap-3.5">
-            <h2 className={sectionLabel}>Folder with the files</h2>
-            <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">
-              The sheet names each row's file. NodeBrain takes them from this folder only.
-            </p>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <PlainButton selected={!!b.folderName} ariaPressed={!!b.folderName} onClick={chooseFolder} disabled={busy}>
-                {b.folderName ? <TickIcon /> : <Paperclip size={16} aria-hidden="true" />}
-                <span className="truncate">{b.folderName ?? 'Choose folder'}</span>
-              </PlainButton>
-              {b.folderName && <RemoveButton label="Remove this folder" onClick={() => clearFolder(b)} disabled={busy} />}
-            </div>
-          </section>
+        ) : unmatched.map((f) => (
+          <ColumnNotice key={f.key} label={f.label} matched={matched} columns={b.columns.map((c) => c.name)} busy={busy}
+            onChoose={(col) => setColumn(f.key, col)} />
+        ))}
+        {showMapping && unmatched.length === 0 && (
+          <Mapping form={form} batch={b} busy={busy} onChange={(changes) => act(() => api.updateBatch(b.id, changes))} />
         )}
 
-        {b && b.fileProblems.length > 0 && <FileProblems batch={b} />}
-        {b && fileFields.length > 0 && b.folderName && b.fileProblems.length === 0 && (
-          <p className="text-[14px] text-[#B9C3D1]">Every row's file is in the folder.</p>
-        )}
-        {b && <Mapping form={form} batch={b} busy={busy} onChange={(changes) => act(() => api.updateBatch(b.id, changes))} />}
-        {b && <Preview form={form} batch={b} />}
+        <RowPicker form={form} batch={b} selected={selected} runnable={runnable} busy={busy}
+          onToggle={(n) => setUnticked((cur) => { const next = new Set(cur); if (next.has(n)) next.delete(n); else next.add(n); return next; })}
+          onToggleAll={() => setUnticked(selected.length === runnable.length ? new Set(runnable) : new Set())} />
       </Frame>
     );
   }
@@ -214,8 +245,9 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
   );
 }
 
-// The run form's frame: the 680 px column, a part that scrolls with a fade
-// at its bottom while there's more, and a footer that doesn't.
+// The spreadsheet screen's frame: a 960 px column, a part that scrolls with
+// a fade at its bottom while there's more, and a footer that doesn't (the
+// run form's pinned footer).
 function Frame({ form, onBack, footer, children }: {
   form: RunForm | null; onBack: () => void; footer: React.ReactNode; children: React.ReactNode;
 }) {
@@ -238,21 +270,22 @@ function Frame({ form, onBack, footer, children }: {
     <div className="h-full flex flex-col font-sans" style={{ background: C.page }}>
       <div className="relative flex-1 min-h-0">
         <div ref={scroller} onScroll={measure} className="h-full overflow-y-auto px-4">
-          <div className="mx-auto flex w-full max-w-[680px] flex-col gap-6 pt-8 pb-8">
-            <BackLink onClick={onBack} />
-            {form && <WorkflowHeader title={form.workflow.title} subtitle={runSubtitle(form)} />}
+          <div className="mx-auto flex w-full max-w-[960px] flex-col gap-5 pt-[28px] pb-8">
+            <BackLink onClick={onBack} to={form?.workflow.title ?? 'Back'} />
+            <WorkflowHeader title="Run from a spreadsheet"
+              subtitle={form ? [form.workflow.title, form.workflow.siteKey || form.workflow.siteName].filter(Boolean).join(' · ') : ''} />
             {children}
           </div>
         </div>
         {more && (
           <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 bottom-0 px-4">
-            <div className="mx-auto h-14 w-full max-w-[680px]" style={{ background: `linear-gradient(to bottom, transparent, ${C.page})` }} />
+            <div className="mx-auto h-14 w-full max-w-[960px]" style={{ background: `linear-gradient(to bottom, transparent, ${C.page})` }} />
           </div>
         )}
       </div>
       {footer && (
         <footer className="flex-shrink-0 px-4" style={{ background: C.page }}>
-          <div className="mx-auto w-full max-w-[680px] border-t border-[#1A2230] pt-4 pb-6">{footer}</div>
+          <div className="mx-auto w-full max-w-[960px] border-t border-[#1A2230] pt-4 pb-6">{footer}</div>
         </footer>
       )}
     </div>
@@ -332,45 +365,148 @@ function IdColumn({ batch, busy, onChange }: { batch: BatchView; busy: boolean; 
   );
 }
 
-function Preview({ form, batch }: { form: RunForm; batch: BatchView }) {
-  const fields = new Map(form.fields.map((f) => [f.key, f]));
-  if (!batch.preview.length || !batch.preview[0].cells.length) return null;
+// A picked sheet or folder: its name over a status line, and the X.
+function Chip({ icon, name, status, remove }: { icon: React.ReactNode; name: string; status?: string; remove: React.ReactNode }) {
   return (
-    <section className="flex flex-col gap-3.5">
-      <h2 className={sectionLabel}>The first {batch.preview.length === 1 ? 'row' : `${batch.preview.length} rows`}, as they'll be typed</h2>
-      {batch.preview.map((row) => (
-        <div key={row.rowNumber} className="rounded-[14px] border border-[#222C3C] p-5" style={{ background: C.card }}>
-          <p className="text-[15px] font-semibold text-[#F5F7FA]">Row {row.rowNumber}</p>
-          <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
-            {row.cells.map((cell) => (
-              <div key={cell.field} className="min-w-0">
-                <dt className="truncate text-[13px] text-[#8E9BAE]">{fields.get(cell.field)?.label ?? cell.field}</dt>
-                <dd className="break-words text-[15px] text-[#F5F7FA]">{cell.shown || <span className="text-[#8E9BAE]">(empty)</span>}</dd>
-                {cell.problem && <dd className="text-[13px] text-brain-warning">{cell.problem}</dd>}
-              </div>
-            ))}
-          </dl>
-        </div>
-      ))}
-    </section>
+    <div className="flex min-w-0 items-center gap-3 rounded-[12px] border py-3 pl-4 pr-[10px]" style={{ background: C.card, borderColor: C.quiet }}>
+      {icon}
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[15px] font-semibold leading-tight text-[#F5F7FA]">{name}</p>
+        {status && <p className="mt-1 text-[13px] leading-snug text-[#8E9BAE]">{status}</p>}
+      </div>
+      {remove}
+    </div>
   );
 }
 
-function FileProblems({ batch }: { batch: BatchView }) {
-  const rows = new Set(batch.fileProblems.map((p) => p.rowNumber)).size;
+function folderStatus(form: RunForm, b: BatchView): string | undefined {
+  const unmapped = form.fields.find((f) => f.kind === 'file' && !b.mapping[f.key]);
+  if (unmapped) return `Files are checked once ${unmapped.label} has a column`;
+  const fc = b.fileCheck;
+  if (!fc) return undefined;
+  const parts: string[] = [];
+  if (fc.missing) parts.push(fc.missing === 1 ? '1 file is missing' : `${fc.missing} files are missing`);
+  if (fc.refused) parts.push(fc.refused === 1 ? "1 file can't be attached" : `${fc.refused} files can't be attached`);
+  if (parts.length) return parts.join(' · ');
+  return fc.found === 1 ? '1 file found' : `All ${fc.found} files found`;
+}
+
+// A box that matched no column: what's wrong, and the column to use.
+function ColumnNotice({ label, matched, columns, busy, onChoose }: {
+  label: string; matched: number; columns: string[]; busy: boolean; onChoose: (col: string) => void;
+}) {
   return (
-    <section className="flex flex-col gap-3.5" aria-live="polite">
-      <h2 className={sectionLabel}>Files that can't be attached</h2>
-      <p className="text-[14px] leading-[1.5] text-[#B9C3D1]">
-        {rows === 1 ? "This row won't run" : `These ${rows} rows won't run`} until the file is put right. {rows === 1 ? 'It goes' : 'They go'} in the results as failed, with the reason.
-      </p>
-      <ul className="flex flex-col gap-2">
-        {batch.fileProblems.map((p, i) => (
-          <li key={i} className="text-[14px] text-[#F5F7FA]">
-            <span className="text-[#8E9BAE]">Row {p.rowNumber} · {p.field}: </span>{p.problem}
-          </li>
-        ))}
-      </ul>
+    <div role="status" className="flex items-center gap-4 rounded-[12px] border px-4 py-3.5"
+      style={{ background: C.attentionBg, borderColor: C.attentionBorder }}>
+      <WarningIcon size={20} />
+      <div className="min-w-0 flex-1">
+        <p className="text-[15px] font-semibold leading-tight text-[#F5F7FA]">{label} needs a column</p>
+        <p className="mt-1 text-[13px] leading-[1.45] text-[#B9C3D1]">
+          No column in your sheet is called {label}.{matched > 0 ? ` The other ${matched} ${matched === 1 ? 'box' : 'boxes'} matched.` : ''}
+        </p>
+      </div>
+      <label className="flex flex-shrink-0 flex-col gap-1">
+        <span className="text-[12px] text-[#B9C3D1]">Column for {label}</span>
+        <select value="" disabled={busy} onChange={(e) => e.target.value && onChoose(e.target.value)}
+          className="h-[38px] min-w-[190px] rounded-[9px] border border-[#3A4860] px-3 text-[14px] text-[#F5F7FA] focus:border-[#4A9EFF] focus:outline-none"
+          style={{ background: C.card }}>
+          <option value="">Choose a column</option>
+          {columns.map((c) => <option key={c} value={c}>{c}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+// Every row of the sheet, as it will be typed: the table is the preview.
+// Rows that can't run are caught here, can't be ticked, and say why.
+function RowPicker({ form, batch, selected, runnable, busy, onToggle, onToggleAll }: {
+  form: RunForm; batch: BatchView; selected: number[]; runnable: number[]; busy: boolean;
+  onToggle: (rowNumber: number) => void; onToggleAll: () => void;
+}) {
+  const fields = form.fields.filter((f) => batch.mapping[f.key]);
+  const ticked = new Set(selected);
+  const all = runnable.length > 0 && selected.length === runnable.length;
+  const some = selected.length > 0 && !all;
+  const allBox = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (allBox.current) allBox.current.indeterminate = some; }, [some]);
+
+  // "Showing 7 of 11 columns": those wholly in view, while it scrolls sideways.
+  const scroller = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState<number | null>(null);
+  const measure = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    if (el.scrollWidth <= el.clientWidth + 1) { setInView(null); return; }
+    const box = el.getBoundingClientRect();
+    const heads = [...el.querySelectorAll<HTMLElement>('th[data-col]')];
+    setInView(heads.filter((h) => { const r = h.getBoundingClientRect(); return r.left >= box.left - 1 && r.right <= box.right + 1; }).length);
+  }, []);
+  useLayoutEffect(measure, [measure, batch, fields.length]);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure]);
+
+  const box = 'h-[18px] w-[18px] cursor-pointer disabled:cursor-default';
+  return (
+    <section className="flex flex-col gap-3">
+      <div className="flex items-baseline justify-between gap-3">
+        <h2 className={sectionLabel}>Pick your rows</h2>
+        <span className="text-[13px] text-[#8E9BAE]">{selected.length} of {batch.sheetRows.length} selected</span>
+      </div>
+      <div className="overflow-hidden rounded-[14px] border" style={{ background: C.card, borderColor: C.quiet }}>
+        <div ref={scroller} onScroll={measure} className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr>
+                <th scope="col" className="w-12 min-w-[48px] p-3 text-center">
+                  <input ref={allBox} type="checkbox" aria-label="Run every row that can run" className={box} style={{ accentColor: C.accent }}
+                    checked={all} disabled={busy || runnable.length === 0} onChange={onToggleAll} />
+                </th>
+                {fields.map((f) => (
+                  <th key={f.key} data-col scope="col" className="whitespace-nowrap p-3 text-[13px] font-semibold text-[#8E9BAE]">{f.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {batch.sheetRows.map((r) => {
+                const on = ticked.has(r.rowNumber);
+                const cells = new Map(r.cells.map((c) => [c.field, c]));
+                return (
+                  <tr key={r.rowNumber} className="border-t border-[#1A2230]" style={on ? { background: C.selectedRow } : undefined}>
+                    <td className="w-12 min-w-[48px] px-3 py-3.5 text-center">
+                      <input type="checkbox" aria-label={`Run row ${r.rowNumber}`} className={box} style={{ accentColor: C.accent }}
+                        checked={on} disabled={busy || !!r.problem} onChange={() => onToggle(r.rowNumber)} />
+                    </td>
+                    {fields.map((f) => {
+                      const c = cells.get(f.key);
+                      const bad = !!r.problem && !!c?.problem;
+                      return (
+                        <td key={f.key} className="whitespace-nowrap px-3 py-3.5 text-[14px]"
+                          style={{ color: bad ? C.attention : r.problem ? C.muted : C.text }}>
+                          {bad ? (
+                            <span className="inline-flex items-center gap-1.5"><WarningIcon size={14} />{c?.shown}</span>
+                          ) : c?.shown}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {inView !== null && (
+        <p className="text-[13px] text-[#8E9BAE]">Showing {inView} of {fields.length} columns, as they'll be typed. Scroll sideways for the rest.</p>
+      )}
+      {batch.sheetRows.filter((r) => r.problem).map((r) => (
+        <p key={r.rowNumber} className="text-[13px] leading-[1.5]" style={{ color: C.attention }}>Row {r.rowNumber} can't run: {r.problem}</p>
+      ))}
     </section>
   );
 }
@@ -387,6 +523,7 @@ const ROW_TONE: Record<BatchRowView['status'], string> = {
 
 function rowWord(r: BatchRowView): string {
   if (r.status === 'running' && r.waitingForFix) return 'Waiting for you';
+  if (r.outcome === 'not_picked') return 'Not picked';
   if (r.outcome === 'completed_with_skips') return 'Done, but some steps were left out';
   if (r.outcome === 'needs_attention') return 'Needs attention';
   return ROW_WORDS[r.status];
@@ -400,8 +537,10 @@ function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew,
   const going = batch.status === 'running' || batch.status === 'pausing' || batch.status === 'stopping';
   const unsure = batch.rows.filter((r) => r.status === 'unsure');
   const current = batch.rows.find((r) => r.status === 'running');
-  const c = batch.counts;
-  const total = batch.rows.length;
+  // Rows left unticked are listed, but aren't part of the count.
+  const notPicked = batch.rows.filter((r) => r.outcome === 'not_picked').length;
+  const c = { ...batch.counts, skipped: batch.counts.skipped - notPicked };
+  const total = batch.rows.length - notPicked;
   const settled = c.done + c.failed + c.skipped;
   const canResume = !going && (c.pending > 0 || c.failed > 0);
 
@@ -444,7 +583,7 @@ function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew,
         <h2 className={sectionLabel}>Spreadsheet</h2>
         <p className="text-[16px] font-semibold text-[#F5F7FA]">{status}</p>
         <p className="text-[14px] text-[#B9C3D1]">
-          {[batch.sheetName, `${c.done} done`, c.failed ? `${c.failed} failed` : '', c.unsure ? `${c.unsure} unsure` : '', c.skipped ? `${c.skipped} skipped` : '',
+          {[batch.sheetName, `${c.done} done`, c.failed ? `${c.failed} failed` : '', c.unsure ? `${c.unsure} unsure` : '', c.skipped ? `${c.skipped} skipped` : '', notPicked ? `${notPicked} not picked` : '',
             c.pending ? `${c.pending} waiting` : ''].filter(Boolean).join(' · ')}
         </p>
         {batch.pausedBecause && batch.status !== 'running' && (
