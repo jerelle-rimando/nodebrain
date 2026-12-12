@@ -44,6 +44,7 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 - The picture of an unsure row says which step it shows, and the panel reminds you to check the site itself before choosing **Run it again**: the picture can be from a few steps before the run stopped.
 - Starting another spreadsheet no longer hides an earlier one whose rows are still waiting for your answer. The batch screen says so and opens it.
 - If you change the spreadsheet before resuming, NodeBrain matches rows by what's in them, not their row number, and asks before running any row it doesn't recognise.
+- Picked the wrong spreadsheet or folder? The **X** beside it takes it off so you can choose again. Before a batch starts, **Discard this batch** under the main button deletes it and goes back to the run form. Once any row has run there's no discard, because those rows are the record of what reached the site: use **Stop** instead.
 
 ### Run form
 

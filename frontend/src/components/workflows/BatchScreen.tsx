@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Lock, Paperclip } from 'lucide-react';
+import { Lock, Paperclip, X } from 'lucide-react';
 import type { BatchRowView, BatchView, RunForm } from '@shared/types';
 import { api } from '../../utils/api';
 import { runSubtitle } from './runFormUtils';
@@ -102,6 +102,36 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
     await act(() => api.updateBatch(batch.id, { folderToken: r.token! }));
   }
 
+  // Undoing a wrong pick. The sheet: the never-started batch made from it goes,
+  // and the screen asks for a spreadsheet again (an older batch's waiting rows
+  // still show). The folder: taken off, to choose another.
+  async function clearSheet(b: BatchView) {
+    await act(async () => {
+      await api.discardBatch(b.id);
+      const cur = await api.getCurrentBatch(workflowId).catch(() => null);
+      if (cur && cur.status !== 'setup') { setFresh(true); return cur; }
+      setFresh(false);
+      return cur;
+    });
+  }
+
+  async function clearFolder(b: BatchView) {
+    await act(() => api.updateBatch(b.id, { folderToken: null }));
+  }
+
+  // "Discard this batch": only while nothing has run (the backend checks too).
+  async function discard(b: BatchView) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.discardBatch(b.id);
+      onBack();
+    } catch (e) {
+      setProblem(messageOf(e, "Couldn't reach NodeBrain. Try again in a moment."));
+      setBusy(false);
+    }
+  }
+
   if (!form || batch === undefined) {
     return (
       <Frame onBack={onBack} form={form} footer={null}>
@@ -123,10 +153,18 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
     const ready = !!b && blockers.length === 0 && runnable > 0 && !busy;
     return (
       <Frame onBack={onBack} form={form} footer={(
+        <>
         <MainButton ready={ready} onClick={() => b && act(() => api.startBatch(b.id))}
           label={busy ? 'Starting…' : b && runnable !== b.rowCount ? `Run the other ${runnable} ${runnable === 1 ? 'row' : 'rows'}` : `Run ${b ? `${b.rowCount} ${b.rowCount === 1 ? 'row' : 'rows'}` : ''}`.trim()}
           hint={!ready && !busy ? (blockers[0] ?? (b && runnable === 0 ? 'Every row has a file problem. Fix the files, then choose the spreadsheet again.' : undefined)) : undefined}
           error={problem} />
+        {b && (
+          <button type="button" onClick={() => discard(b)} disabled={busy}
+            className={`mt-3 w-full text-center text-[14px] text-[#8E9BAE] disabled:opacity-60 ${focusRing}`}>
+            Discard this batch
+          </button>
+        )}
+        </>
       )}>
         {waiting.length > 0 && <WaitingElsewhere items={waiting} onOpen={openBatch} />}
         <section className="flex flex-col gap-3.5">
@@ -138,6 +176,7 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
               {b ? <TickIcon /> : <TableIcon size={16} />}
               <span className="truncate">{b ? b.sheetName : 'Choose spreadsheet'}</span>
             </PlainButton>
+            {b && <RemoveButton label="Remove this spreadsheet" onClick={() => clearSheet(b)} disabled={busy} />}
           </div>
           {b?.sheetTab && <p className="text-[13px] text-[#8E9BAE]">NodeBrain reads its first sheet, "{b.sheetTab}".</p>}
           {b && <p className="text-[13px] text-[#8E9BAE]">{b.rowCount} {b.rowCount === 1 ? 'row' : 'rows'} to run.</p>}
@@ -154,6 +193,7 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
                 {b.folderName ? <TickIcon /> : <Paperclip size={16} aria-hidden="true" />}
                 <span className="truncate">{b.folderName ?? 'Choose folder'}</span>
               </PlainButton>
+              {b.folderName && <RemoveButton label="Remove this folder" onClick={() => clearFolder(b)} disabled={busy} />}
             </div>
           </section>
         )}
@@ -236,7 +276,17 @@ function MainButton({ ready, onClick, label, hint, error }: {
   );
 }
 
-const selectClass = 'h-[42px] w-full min-w-0 rounded-[9px] border border-[#3A4860] px-3 text-[15px] text-[#F5F7FA] focus:border-[#4A9EFF] focus:outline-none';
+// The X beside a picked sheet or folder: takes that pick back off.
+function RemoveButton({ label, onClick, disabled }: { label: string; onClick: () => void; disabled?: boolean }) {
+  return (
+    <button type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}
+      className={`inline-flex h-8 min-h-[32px] w-8 min-w-[32px] flex-shrink-0 items-center justify-center rounded-[8px] hover:bg-[#1C2635] disabled:opacity-60 ${focusRing}`}>
+      <X size={20} color={C.muted} strokeWidth={2} aria-hidden="true" />
+    </button>
+  );
+}
+
+const selectClass ='h-[42px] w-full min-w-0 rounded-[9px] border border-[#3A4860] px-3 text-[15px] text-[#F5F7FA] focus:border-[#4A9EFF] focus:outline-none';
 
 function Mapping({ form, batch, busy, onChange }: {
   form: RunForm; batch: BatchView; busy: boolean;

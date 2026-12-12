@@ -7,7 +7,7 @@ import type {
 } from '../../shared-types';
 import { getDataDir } from '../db/database';
 import {
-  createBatch, getBatch, getBatchRows, getBatchesByWorkflow, replaceBatchRows, updateBatch, updateBatchRow,
+  createBatch, deleteBatch, getBatch, getBatchRows, getBatchesByWorkflow, replaceBatchRows, updateBatch, updateBatchRow,
   type Batch, type BatchRow, type NewBatchRow,
 } from '../db/batchRepository';
 import { getCurrentSteps, getFieldsByWorkflow, getRunById, getRunSteps, getStepsByVersion, getWorkflowById } from '../db/workflowRepository';
@@ -206,11 +206,13 @@ export async function createBatchFromToken(workflowId: string, sheetToken: unkno
     throw new BatchError(err instanceof SheetError ? err.message : `NodeBrain couldn't read "${picked.name}".`);
   }
   if (sheet.rows.length === 0) throw new BatchError(`"${picked.name}" has column names but no rows under them.`);
-  // An earlier batch still waiting (set up, paused) is put away: one at a time per
-  // workflow. Its rows and results stay as they are, and one with unsure rows
+  // An earlier batch still waiting is put away: one at a time per workflow. One
+  // only set up, nothing run, goes (a sheet picked by mistake, then another);
+  // a paused one's rows and results stay as they are, and one with unsure rows
   // stays reachable: every batch's view lists those (waitingElsewhere).
   for (const b of getBatchesByWorkflow(workflowId)) {
-    if (b.status === 'setup' || b.status === 'paused') updateBatch(b.id, { status: 'stopped' });
+    if (b.status === 'setup' && !starting.has(b.id) && !getBatchRows(b.id, true).length) deleteBatch(b.id);
+    else if (b.status === 'setup' || b.status === 'paused') updateBatch(b.id, { status: 'stopped' });
   }
   const batch = createBatch({ workflowId, sheetFile: picked.path, sheetName: sheet.name, sheetHash: sheet.hash, sheetTab: sheet.tab });
   sheets.set(batch.id, sheet);
@@ -225,6 +227,8 @@ export async function createBatchFromToken(workflowId: string, sheetToken: unkno
 export function setFolder(batchId: string, folderToken: unknown): void {
   const batch = mustBatch(batchId);
   if (batch.status !== 'setup') throw new BatchError("The folder can't be changed once the batch has started.");
+  // null: the person took the folder back off, to choose another.
+  if (folderToken === null) { updateBatch(batchId, { folder: undefined }); return; }
   const picked = takeBatchPath(folderToken, 'folder');
   if (!picked) throw new BatchError('Choose the folder again.');
   updateBatch(batchId, { folder: picked.path });
@@ -302,9 +306,23 @@ function fileProblems(batch: Batch, facts: FieldFacts[], sheet: Sheet): BatchFil
 
 // ── Starting, pausing, stopping ─────────────────────────────────────────────
 
+// Batches between Start and their rows being written: discarding one then
+// would race the rows going in.
+const starting = new Set<string>();
+
 export async function startBatch(batchId: string): Promise<void> {
   const batch = mustBatch(batchId);
   if (batch.status !== 'setup') throw new BatchError('This batch has already started.');
+  if (starting.has(batchId)) throw new BatchError('This batch is starting already.');
+  starting.add(batchId);
+  try {
+    await startSetUpBatch(batchId, batch);
+  } finally {
+    starting.delete(batchId);
+  }
+}
+
+async function startSetUpBatch(batchId: string, batch: Batch): Promise<void> {
   let sheet: Sheet;
   try {
     sheet = await loadSheet(batch, true);
@@ -327,6 +345,18 @@ export async function startBatch(batchId: string): Promise<void> {
   updateBatch(batchId, { status: 'running', sheetHash: sheet.hash, startedAt: at, pausedBecause: undefined });
   writeResults(batchId);
   runLoop(batchId);
+}
+
+// A batch set up but never started goes away with its rows. Once any row has
+// run there's no discarding: those rows are the record of what reached the
+// site, and unsure rows must never vanish. Stop is the way out then.
+export function discardBatch(batchId: string): void {
+  const batch = mustBatch(batchId);
+  const ran = getBatchRows(batchId, true).some((r) => r.runId || r.status !== 'pending');
+  if (batch.status !== 'setup' || ran || starting.has(batchId) || loops.has(batchId)) {
+    throw new BatchError("This batch has started, so it can't be discarded. Stop it instead.");
+  }
+  deleteBatch(batchId);
 }
 
 export function pauseBatch(batchId: string): void {

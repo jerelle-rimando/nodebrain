@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { getWorkflowById } from '../db/workflowRepository';
 import { getBatch, getBatchRows } from '../db/batchRepository';
 import {
-  BatchError, batchView, createBatchFromToken, decideUnsure, getLatestBatch, pauseBatch, resumeBatch, rowPicture,
+  BatchError, batchView, createBatchFromToken, decideUnsure, discardBatch, getLatestBatch, pauseBatch, resumeBatch, rowPicture,
   setFolder, setMapping, startBatch, stopBatch,
 } from '../replay/batchRunner';
 
@@ -51,7 +51,8 @@ batchesRouter.get('/batches/:id', (req: Request, res: Response) => {
   });
 });
 
-// { folderToken?, mapping?, idColumn? } while setting up.
+// { folderToken?, mapping?, idColumn? } while setting up. folderToken null
+// takes the folder off again.
 batchesRouter.patch('/batches/:id', (req: Request, res: Response) => {
   send(res, async () => {
     const body = (req.body ?? {}) as { folderToken?: unknown; mapping?: unknown; idColumn?: unknown };
@@ -101,4 +102,9 @@ batchesRouter.get('/batches/:id/rows/:rowId/picture', (req: Request, res: Respon
     return;
   }
   res.sendFile(file);
+});
+
+// A batch set up but not started: gone, with its rows. Refused once any row ran.
+batchesRouter.delete('/batches/:id', (req: Request, res: Response) => {
+  send(res, async () => { discardBatch(req.params.id); return { id: req.params.id }; });
 });

@@ -114,8 +114,10 @@ export const api = {
   createBatch: (workflowId: string, sheetToken: string) =>
     request<import('@shared/types').BatchView>(`/workflows/${workflowId}/batches`, { method: 'POST', body: JSON.stringify({ sheetToken }) }),
   getBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}`),
-  updateBatch: (batchId: string, changes: { folderToken?: string; mapping?: Record<string, string | null>; idColumn?: string | null }) =>
+  updateBatch: (batchId: string, changes: { folderToken?: string | null; mapping?: Record<string, string | null>; idColumn?: string | null }) =>
     request<import('@shared/types').BatchView>(`/batches/${batchId}`, { method: 'PATCH', body: JSON.stringify(changes) }),
+  // Only a batch none of whose rows has run; the backend refuses any other.
+  discardBatch: (batchId: string) => request<{ id: string }>(`/batches/${batchId}`, { method: 'DELETE' }),
   startBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/start`, { method: 'POST' }),
   pauseBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/pause`, { method: 'POST' }),
   stopBatch: (batchId: string) => request<import('@shared/types').BatchView>(`/batches/${batchId}/stop`, { method: 'POST' }),
