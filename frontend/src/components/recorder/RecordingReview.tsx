@@ -129,7 +129,7 @@ function ReviewDialog({ status }: { status: RecordingStatus }) {
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           <div>
             <label htmlFor="recording-review-name" className="block text-xs font-medium text-brain-text-dim mb-1.5">
-              Call this workflow
+              WORKFLOW NAME
             </label>
             <input
               id="recording-review-name"
