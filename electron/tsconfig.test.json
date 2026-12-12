@@ -7,6 +7,6 @@
     "sourceMap": false,
     "types": ["node"]
   },
-  "include": ["./test/**/*.ts", "./vaultKey.ts", "./uploadFilters.ts"],
+  "include": ["./test/**/*.ts", "./vaultKey.ts", "./uploadFilters.ts", "./apiProxy.ts"],
   "exclude": ["node_modules", "dist", "test-dist", "wizard"]
 }

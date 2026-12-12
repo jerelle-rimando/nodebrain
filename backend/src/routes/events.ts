@@ -7,6 +7,10 @@ import type { TaskLog, Task, Agent } from '../../shared-types';
 
 const router = Router();
 
+// Keep well under the page's watchdog (STALL_TIMEOUT_MS, 40 s) so a missed
+// beat or two never trips it.
+const HEARTBEAT_INTERVAL_MS = 15_000;
+
 // GET /api/events — SSE stream for real-time updates
 router.get('/', (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -23,10 +27,13 @@ router.get('/', (req: Request, res: Response) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
-  // Send a heartbeat every 15s to keep connection alive
+  // A heartbeat every 15 s keeps the connection alive. It's a named event,
+  // not an SSE comment, because comments never reach the page's JavaScript:
+  // the page's watchdog (frontend/src/utils/liveStream.ts) needs to see it to
+  // tell a quiet stream from a dead one.
   const heartbeat = setInterval(() => {
-    res.write(': heartbeat\n\n');
-  }, 15000);
+    res.write('event: heartbeat\ndata: {}\n\n');
+  }, HEARTBEAT_INTERVAL_MS);
 
   const onLog = (log: TaskLog) => sendEvent('log', log);
   const onTaskStart = (task: Task) => sendEvent('task:start', task);

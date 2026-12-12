@@ -12,6 +12,7 @@ import extractZip from 'extract-zip';
 import { startTelemetrySender, TelemetrySender, TELEMETRY_CONFIG_FILE_NAME } from './telemetrySender';
 import { resolveVaultSecret, CREDENTIAL_MANAGER_HELP, KeytarLike, ProbeResult } from './vaultKey';
 import { filtersForAccept } from './uploadFilters';
+import { proxyApiRequest } from './apiProxy';
 
 interface TelemetryConsentState {
   installId: string;
@@ -1193,29 +1194,12 @@ function serveStaticFrontend(): Promise<void> {
         // its requests by Electron (attachApiKeyToAppRequests), so anything
         // else that calls this port gets no further than it would at the
         // backend's. A backend elsewhere (Servers page) never gets the key.
-        const headers: http.OutgoingHttpHeaders = { ...req.headers, host: `${backendHost}:${backendProxyPort}` };
-        if (!backendIsLocal) delete headers[API_KEY_HEADER];
-        const proxyReq = http.request(
-          {
-            hostname: backendHost,
-            port: backendProxyPort,
-            path: req.url,
-            method: req.method,
-            headers,
-          },
-          (proxyRes) => {
-            res.writeHead(proxyRes.statusCode ?? 200, proxyRes.headers);
-            res.flushHeaders();
-            proxyRes.pipe(res);
-          },
-        );
-        proxyReq.on('error', () => {
-          if (!res.headersSent) {
-            res.writeHead(502, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ success: false, error: 'backend not ready' }));
-          }
+        proxyApiRequest(req, res, {
+          host: backendHost,
+          port: backendProxyPort,
+          stripHeader: backendIsLocal ? undefined : API_KEY_HEADER,
+          log,
         });
-        req.pipe(proxyReq);
         return;
       }
 

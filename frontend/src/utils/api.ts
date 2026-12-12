@@ -34,6 +34,11 @@ async function request<T>(
     throw new Error('backend unreachable');
   }
 
+  // Any other answer, even a refusal or a 404, came from the backend, so it
+  // can be reached. Without this, one failed request kept the "Reconnecting"
+  // banner up until the live event stream happened to reconnect.
+  if (!useStore.getState().backendConnected) useStore.getState().setBackendConnected(true);
+
   const json = await res.json();
   if (!json.success) throw new Error(json.error ?? 'Request failed');
   return json.data as T;
