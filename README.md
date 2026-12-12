@@ -43,7 +43,7 @@ If you add AI, you can also run persistent agents that can:
 
 NodeBrain is currently unsigned. Windows may show a SmartScreen warning — click "More info" → "Run anyway" to proceed. The full source code is on GitHub if you want to verify it yourself. Download from the **Releases** tab.
 
-- **NodeBrain-Setup-0.6.0.exe**  
+- **NodeBrain-Setup-0.7.0.exe**  
   Installs NodeBrain on your system.
 
 ### Installation (Development)

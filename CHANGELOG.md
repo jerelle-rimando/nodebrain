@@ -4,7 +4,7 @@ What changed in each NodeBrain release, newest first. Downloads are on the [Rele
 
 Entries before 0.6.0 are taken from the release notes published with each version on GitHub. Their install instructions and "what's coming" sections are left out.
 
-## Unreleased
+## 0.7.0 (2026-12-12)
 
 ### Security
 
