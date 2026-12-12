@@ -17,6 +17,10 @@ export const C = {
   muted: '#8E9BAE',
   disabledBg: '#1C2635',
   selectedBg: 'rgba(74,158,255,0.12)',
+  selectedRow: 'rgba(74,158,255,0.08)', // a ticked row in the spreadsheet screen's table
+  attention: '#F5B84C', // something the person needs to do (the app's warning token is #f59e0b)
+  attentionBg: 'rgba(245,184,76,0.08)',
+  attentionBorder: 'rgba(245,184,76,0.45)',
 } as const;
 
 // Keyboard focus: the accent, outside the element. The design doesn't set
@@ -39,8 +43,14 @@ function Svg({ size, color, width = 2, children }: { size: number; color: string
 export const TableIcon = ({ size = 22, color: c = C.accent }: { size?: number; color?: string }) => (
   <Svg size={size} color={c}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M3 15h18M9 4v16" /></Svg>
 );
-export const ClipboardIcon = ({ size = 22, color: c = C.muted }: { size?: number; color?: string }) => (
-  <Svg size={size} color={c}><rect x="6" y="4" width="12" height="17" rx="2" /><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h3" /></Svg>
+export const DocumentIcon = ({ size = 22, color: c = C.muted }: { size?: number; color?: string }) => (
+  <Svg size={size} color={c}><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h4" /></Svg>
+);
+export const FolderIcon = ({ size = 20, color: c = C.muted }: { size?: number; color?: string }) => (
+  <Svg size={size} color={c}><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" /></Svg>
+);
+export const WarningIcon = ({ size = 20, color: c = C.attention }: { size?: number; color?: string }) => (
+  <Svg size={size} color={c}><path d="M12 3l9.5 17h-19z" /><path d="M12 10v4M12 17.5v.01" /></Svg>
 );
 export const ChevronIcon = ({ up }: { up: boolean }) => (
   <Svg size={20} color={C.muted} width={2.5}><path d={up ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'} /></Svg>

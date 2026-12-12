@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RunForm, RunFormField, RunInputValue } from '@shared/types';
 import { api } from '../../utils/api';
-import { fillFromRow, manualCount, runSubtitle, type PastedRow } from './runFormUtils';
+import { manualCount, runSubtitle } from './runFormUtils';
 import {
-  C, ChevronIcon, ClipboardIcon, focusRing, PlayIcon, sectionLabel, TableIcon, UploadBox, type FileChoice,
+  C, ChevronIcon, DocumentIcon, focusRing, PlayIcon, sectionLabel, TableIcon, UploadBox, type FileChoice,
 } from './formDesign';
 
-// The run form (design of 2026-12-10): one 680 px column. Two ways to fill
-// it at the top (a whole spreadsheet, one row per run; or one copied row for
-// this run), then the boxes themselves, folded away until wanted. The Run
+// The run form (design of 2026-12-10, simplified 2026-12-12): one 680 px
+// column. The ways to fill it at the top (a spreadsheet, one row per run;
+// documents, coming later), then the boxes themselves, folded away until wanted. The Run
 // button sits in a footer that never scrolls. Nothing runs until Run.
 export function RunFormScreen({ workflowId, initialError, onBack, onStarted, onBatch }: {
   workflowId: string;
@@ -41,10 +41,10 @@ export function RunFormScreen({ workflowId, initialError, onBack, onStarted, onB
   return <Loaded form={form} initialError={initialError} onBack={onBack} onStarted={onStarted} onBatch={onBatch} />;
 }
 
-export function BackLink({ onClick }: { onClick: () => void }) {
+export function BackLink({ onClick, to = 'Your workflows' }: { onClick: () => void; to?: string }) {
   return (
     <button type="button" onClick={onClick} className={`self-start text-[14px] leading-tight text-[#8E9BAE] no-underline ${focusRing}`}>
-      ← Your workflows
+      ← {to}
     </button>
   );
 }
@@ -76,8 +76,6 @@ function Loaded({ form, initialError, onBack, onStarted, onBatch }: {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [starting, setStarting] = useState(false);
-  const [pasted, setPasted] = useState<PastedRow | null>(null);
-  const [pasteBox, setPasteBox] = useState(false); // the clipboard couldn't be read: paste by hand
   const inputs = useRef<Record<string, HTMLInputElement | HTMLButtonElement | null>>({});
   const typedFields = form.fields.filter((f) => f.kind !== 'file');
   const fileFields = form.fields.filter((f) => f.kind === 'file');
@@ -96,43 +94,6 @@ function Loaded({ form, initialError, onBack, onStarted, onBatch }: {
     });
     setError(null);
   };
-
-  function applyRow(raw: string) {
-    const r = fillFromRow(raw, typedFields.map((f) => f.label));
-    setPasted(r.message ? r : null);
-    if (!r.values) return false;
-    const cells = r.values;
-    setValues((s) => {
-      const next = { ...s };
-      cells.forEach((v, i) => { next[typedFields[i].key] = v; });
-      return next;
-    });
-    setError(null);
-    setPasteBox(false);
-    // So the person can check what filled in.
-    setOpen(true);
-    return true;
-  }
-
-  async function pasteRow() {
-    if (typedFields.length === 0) {
-      setPasted({ values: null, tone: 'warn', message: 'This workflow has no boxes a row could fill. Choose its file below.' });
-      setOpen(true);
-      return;
-    }
-    let text = '';
-    try {
-      text = await navigator.clipboard.readText();
-    } catch {
-      // Not allowed here (a web browser): paste into a box instead.
-    }
-    if (!text.trim()) {
-      setPasteBox(true);
-      setPasted({ values: null, tone: 'warn', message: text ? 'What you copied is empty. Copy a row in your spreadsheet first.' : '' });
-      return;
-    }
-    applyRow(text);
-  }
 
   async function run() {
     if (!ready) return;
@@ -161,7 +122,7 @@ function Loaded({ form, initialError, onBack, onStarted, onBatch }: {
     const el = scroller.current;
     if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 1);
   }, []);
-  useLayoutEffect(measure, [measure, open, values, files, pasted, pasteBox, error]);
+  useLayoutEffect(measure, [measure, open, values, files, error]);
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -189,15 +150,10 @@ function Loaded({ form, initialError, onBack, onStarted, onBatch }: {
                 <section aria-labelledby="run-ways" className="flex flex-col gap-3.5">
                   <h2 id="run-ways" className={sectionLabel}>Workflow details</h2>
                   <div className="grid grid-cols-2 gap-3.5">
-                    <WayCard compact={open} title="Run from a spreadsheet" text="Every row becomes its own run, with its own file."
+                    <WayCard compact={open} title="Run from a spreadsheet" text="Works with Excel, Google Sheets or CSV."
                       icon={<TableIcon size={open ? 20 : 22} />} border={open ? C.quiet : C.strong} onClick={onBatch} />
-                    <WayCard compact={open} title="Paste a spreadsheet row" text="Fill this one run from a row you copied."
-                      icon={<ClipboardIcon size={open ? 20 : 22} />} border={C.quiet} onClick={pasteRow} />
+                    <ComingSoonCard compact={open} title="Run from a document" />
                   </div>
-                  {pasteBox && <PasteBox onPaste={applyRow} />}
-                  {pasted?.message && (
-                    <p role="status" className={`text-[14px] ${pasted.tone === 'ok' ? 'text-[#B9C3D1]' : 'text-brain-warning'}`}>{pasted.message}</p>
-                  )}
                 </section>
 
                 <button
@@ -250,7 +206,7 @@ function Loaded({ form, initialError, onBack, onStarted, onBatch }: {
             {starting ? 'Starting…' : 'Run'}
           </button>
           {missing && !starting && (
-            <p className="mt-2.5 text-center text-[13px] text-[#8E9BAE]">Fill in the details, or paste a spreadsheet row.</p>
+            <p className="mt-2.5 text-center text-[13px] text-[#8E9BAE]">Pick a spreadsheet, or fill in the details yourself.</p>
           )}
         </div>
       </footer>
@@ -279,6 +235,28 @@ function WayCard({ compact, title, text, icon, border, onClick }: {
       <span className="text-[16px] font-semibold leading-tight text-[#F5F7FA]">{title}</span>
       <span className="text-[14px] leading-[1.5] text-[#B9C3D1]">{text}</span>
     </button>
+  );
+}
+
+// A way that isn't built yet: not a button, not focusable, dimmed.
+function ComingSoonCard({ compact, title }: { compact: boolean; title: string }) {
+  if (compact) {
+    return (
+      <div className="flex items-center gap-2.5 rounded-[12px] border border-dashed px-4 py-3.5"
+        style={{ background: C.cardButton, borderColor: C.quiet }}>
+        <DocumentIcon size={20} />
+        <span className="text-[15px] font-semibold leading-tight text-[#B9C3D1]">{title}</span>
+        <span className="text-[14px] leading-tight text-[#8E9BAE]">Coming soon</span>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col items-start gap-2.5 rounded-[14px] border border-dashed p-5"
+      style={{ background: C.cardButton, borderColor: C.quiet }}>
+      <DocumentIcon size={22} />
+      <span className="text-[16px] font-semibold leading-tight text-[#B9C3D1]">{title}</span>
+      <span className="text-[14px] leading-[1.5] text-[#8E9BAE]">Coming soon</span>
+    </div>
   );
 }
 
@@ -357,25 +335,5 @@ function FileBox({ field, choice, onChoose, buttonRef }: {
       onAttachLater={() => { setProblem(null); onChoose({ attachMyself: true }); }}
       buttonRef={buttonRef}
     />
-  );
-}
-
-// When the copied row can't be read by itself (outside the app): a box to paste it into.
-function PasteBox({ onPaste }: { onPaste: (text: string) => boolean }) {
-  const [text, setText] = useState('');
-  return (
-    <label className="flex flex-col gap-1.5">
-      <span className="text-[13px] text-[#B9C3D1]">Copy one row in your spreadsheet and paste it here. The cells fill the boxes in order, left to right.</span>
-      <input
-        autoFocus
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        onPaste={(e) => { e.preventDefault(); if (onPaste(e.clipboardData.getData('text'))) setText(''); }}
-        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); if (onPaste(text)) setText(''); } }}
-        placeholder="Paste a row"
-        className="h-[42px] w-full rounded-[9px] border border-dashed border-[#3A4860] px-3 text-[15px] text-[#F5F7FA] placeholder-[#8E9BAE] focus:border-[#4A9EFF] focus:outline-none"
-        style={{ background: C.card }}
-      />
-    </label>
   );
 }
