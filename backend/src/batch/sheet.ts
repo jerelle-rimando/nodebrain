@@ -15,7 +15,8 @@ import type ExcelJS from 'exceljs';
 //   - .xlsx: a date cell becomes 2001-03-15 (with the time when it has one),
 //     which the date step reads whatever way the site writes dates. A number
 //     shown with leading zeros ("00123" through a 00000 format) keeps them.
-//     A formula gives its result. Only the first visible worksheet is read.
+//     A formula gives its result. One worksheet is read: the one asked for
+//     by name, else the first visible one.
 //   - .xls (Excel 97-2003) isn't read at all: the person saves it as .xlsx.
 
 export class SheetError extends Error {}
@@ -28,6 +29,7 @@ export interface SheetRow {
 export interface Sheet {
   name: string; // the file's name
   tab?: string; // the worksheet read, when the file has more than one
+  tabs?: string[]; // the visible worksheets, in order, when there's more than one
   columns: string[];
   rows: SheetRow[];
   hash: string; // SHA-256 of the file's bytes, hex
@@ -37,7 +39,8 @@ export function sheetHash(file: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-export async function readSheet(file: string): Promise<Sheet> {
+// tab: the worksheet to read, by name (an .xlsx file with several).
+export async function readSheet(file: string, tab?: string): Promise<Sheet> {
   const name = path.basename(file);
   const ext = path.extname(file).toLowerCase();
   if (ext === '.xls') {
@@ -58,7 +61,8 @@ export async function readSheet(file: string): Promise<Sheet> {
   const { default: Excel } = await import('exceljs');
   const workbook = new Excel.Workbook();
   let worksheet: ExcelJS.Worksheet | undefined;
-  let tab: string | undefined;
+  let tabRead: string | undefined;
+  let tabs: string[] | undefined;
   try {
     if (ext === '.csv') {
       const { Readable } = await import('stream');
@@ -69,11 +73,19 @@ export async function readSheet(file: string): Promise<Sheet> {
     } else {
       await workbook.xlsx.load(bytes as unknown as ArrayBuffer);
       const visible = workbook.worksheets.filter((w) => w.state !== 'hidden' && w.state !== 'veryHidden');
-      worksheet = visible[0] ?? workbook.worksheets[0];
-      if (workbook.worksheets.length > 1 && worksheet) tab = worksheet.name;
+      worksheet = tab !== undefined ? visible.find((w) => w.name === tab) : visible[0] ?? workbook.worksheets[0];
+      if (tab !== undefined && !worksheet) {
+        throw new SheetError(`"${name}" has no tab called "${tab}" anymore. Choose the spreadsheet again.`);
+      }
+      if (workbook.worksheets.length > 1 && worksheet) tabRead = worksheet.name;
+      if (visible.length > 1) tabs = visible.map((w) => w.name);
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof SheetError) throw err;
     throw new SheetError(`NodeBrain couldn't read "${name}". If it opens in Excel, save it again as .xlsx or .csv and choose the new file.`);
+  }
+  if (worksheet && worksheet.rowCount === 0 && tabs) {
+    throw new SheetError(`The "${worksheet.name}" tab of "${name}" is empty. The first row should hold the column names, and each row under it one run.`);
   }
   if (!worksheet || worksheet.rowCount === 0) {
     throw new SheetError(`"${name}" is empty. The first row should hold the column names, and each row under it one run.`);
@@ -114,7 +126,7 @@ export async function readSheet(file: string): Promise<Sheet> {
   if (kept.length !== columns.length) {
     for (const r of rows) for (const col of columns) if (!kept.includes(col)) delete r.cells[col];
   }
-  return { name, tab, columns: kept, rows, hash };
+  return { name, tab: tabRead, tabs, columns: kept, rows, hash };
 }
 
 function stripBom(bytes: Buffer): Buffer {

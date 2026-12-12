@@ -688,6 +688,7 @@ export interface BatchView {
   status: BatchStatus;
   sheetName: string; // the file's name only
   sheetTab?: string; // the worksheet read, when the file has more than one
+  sheetTabs?: string[]; // the visible worksheets, when there's more than one: the person can switch
   folderName?: string; // the folder's own name only
   needsFolder: boolean; // the workflow has file boxes
   columns: BatchColumn[];

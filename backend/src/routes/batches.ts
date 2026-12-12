@@ -3,7 +3,7 @@ import { getWorkflowById } from '../db/workflowRepository';
 import { getBatch, getBatchRows } from '../db/batchRepository';
 import {
   BatchError, batchView, createBatchFromToken, decideUnsure, discardBatch, getLatestBatch, pauseBatch, resumeBatch, rowPicture,
-  setFolder, setMapping, startBatch, stopBatch,
+  setFolder, setMapping, setTab, startBatch, stopBatch,
 } from '../replay/batchRunner';
 
 // Spreadsheet batches (replay/batchRunner.ts). The sheet and the folder come
@@ -51,11 +51,13 @@ batchesRouter.get('/batches/:id', (req: Request, res: Response) => {
   });
 });
 
-// { folderToken?, mapping?, idColumn? } while setting up. folderToken null
+// { tab?, folderToken?, mapping?, idColumn? } while setting up. tab: another
+// worksheet of the workbook, whose columns are then matched afresh. folderToken null
 // takes the folder off again.
 batchesRouter.patch('/batches/:id', (req: Request, res: Response) => {
   send(res, async () => {
-    const body = (req.body ?? {}) as { folderToken?: unknown; mapping?: unknown; idColumn?: unknown };
+    const body = (req.body ?? {}) as { tab?: unknown; folderToken?: unknown; mapping?: unknown; idColumn?: unknown };
+    if (body.tab !== undefined) await setTab(req.params.id, body.tab);
     if (body.folderToken !== undefined) setFolder(req.params.id, body.folderToken);
     if (body.mapping !== undefined || body.idColumn !== undefined) await setMapping(req.params.id, body.mapping, body.idColumn);
     return batchView(req.params.id);

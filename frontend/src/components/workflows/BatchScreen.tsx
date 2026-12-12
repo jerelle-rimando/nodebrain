@@ -34,7 +34,8 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
   // Rows the person unticked. Every row that can run starts ticked, for each new sheet.
   const [unticked, setUnticked] = useState<Set<number>>(() => new Set());
   const [showMapping, setShowMapping] = useState(false);
-  useEffect(() => { setUnticked(new Set()); setShowMapping(false); }, [batch?.id]);
+  // …and for another tab of it, whose rows are read and columns matched afresh.
+  useEffect(() => { setUnticked(new Set()); setShowMapping(false); }, [batch?.id, batch?.sheetTab]);
 
   useEffect(() => {
     api.getRunForm(workflowId).then(setForm).catch((e) => setProblem(messageOf(e, "Couldn't load this workflow. Try again in a moment.")));
@@ -200,7 +201,17 @@ export function BatchScreen({ workflowId, onBack, onOpenRun }: {
         {notices}
         <div className="grid grid-cols-2 gap-3.5">
           <Chip icon={<TableIcon size={20} />} name={b.sheetName}
-            status={`${b.rowCount} ${b.rowCount === 1 ? 'row' : 'rows'}`}
+            status={`${b.rowCount}\u00a0${b.rowCount === 1 ? 'row' : 'rows'}${b.sheetTab ? ` · ${b.sheetTab}` : ''}`}
+            extra={b.sheetTabs && b.sheetTabs.length > 1 && (
+              <label className="flex flex-shrink-0 flex-col gap-1">
+                <span className="text-[12px] text-[#B9C3D1]">Tab</span>
+                <select value={b.sheetTab ?? ''} disabled={busy} onChange={(e) => act(() => api.updateBatch(b.id, { tab: e.target.value }))}
+                  className="h-[38px] w-[120px] rounded-[9px] border border-[#3A4860] px-3 text-[14px] text-[#F5F7FA] focus:border-[#4A9EFF] focus:outline-none"
+                  style={{ background: C.card }}>
+                  {b.sheetTabs.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </label>
+            )}
             remove={<RemoveButton label="Remove this spreadsheet" onClick={() => clearSheet(b)} disabled={busy} />} />
           {b.needsFolder && (b.folderName ? (
             <Chip icon={<FolderIcon size={20} />} name={b.folderName} status={folderStatus(form, b)}
@@ -366,7 +377,9 @@ function IdColumn({ batch, busy, onChange }: { batch: BatchView; busy: boolean; 
 }
 
 // A picked sheet or folder: its name over a status line, and the X.
-function Chip({ icon, name, status, remove }: { icon: React.ReactNode; name: string; status?: string; remove: React.ReactNode }) {
+function Chip({ icon, name, status, extra, remove }: {
+  icon: React.ReactNode; name: string; status?: string; extra?: React.ReactNode; remove: React.ReactNode;
+}) {
   return (
     <div className="flex min-w-0 items-center gap-3 rounded-[12px] border py-3 pl-4 pr-[10px]" style={{ background: C.card, borderColor: C.quiet }}>
       {icon}
@@ -374,6 +387,7 @@ function Chip({ icon, name, status, remove }: { icon: React.ReactNode; name: str
         <p className="truncate text-[15px] font-semibold leading-tight text-[#F5F7FA]">{name}</p>
         {status && <p className="mt-1 text-[13px] leading-snug text-[#8E9BAE]">{status}</p>}
       </div>
+      {extra}
       {remove}
     </div>
   );

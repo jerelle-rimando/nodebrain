@@ -191,7 +191,9 @@ function describeBatchFile(reason: Parameters<typeof describeFileProblem>[0], na
 async function loadSheet(batch: Batch, fresh = false): Promise<Sheet> {
   const cached = sheets.get(batch.id);
   if (cached && !fresh) return cached;
-  const sheet = await readSheet(batch.sheetFile);
+  // The tab chosen at setup, by name (a batch made before tabs could be
+  // chosen has the first visible one's name, which reads the same).
+  const sheet = await readSheet(batch.sheetFile, batch.sheetTab);
   sheets.set(batch.id, sheet);
   return sheet;
 }
@@ -222,12 +224,35 @@ export async function createBatchFromToken(workflowId: string, sheetToken: unkno
   }
   const batch = createBatch({ workflowId, sheetFile: picked.path, sheetName: sheet.name, sheetHash: sheet.hash, sheetTab: sheet.tab });
   sheets.set(batch.id, sheet);
+  matchColumns(batch.id, workflowId, sheet);
+  return batch.id;
+}
+
+// Columns matched to boxes by name, and the identifying column: the first
+// one that isn't a secret one.
+function matchColumns(batchId: string, workflowId: string, sheet: Sheet): void {
   const fields = getFieldsByWorkflow(workflowId);
   const mapping = autoMap(fields, sheet.columns);
-  // The identifying column: the first one that isn't a secret one.
   const secret = secretColumns(fields, mapping);
-  updateBatch(batch.id, { mapping, idColumn: sheet.columns.find((c) => !secret.has(c)) });
-  return batch.id;
+  updateBatch(batchId, { mapping, idColumn: sheet.columns.find((c) => !secret.has(c)) });
+}
+
+// Another tab of the same workbook, while setting up: its rows are read and
+// its columns matched afresh. The folder stays.
+export async function setTab(batchId: string, tab: unknown): Promise<void> {
+  const batch = mustBatch(batchId);
+  if (batch.status !== 'setup') throw new BatchError("The tab can't be changed once the batch has started.");
+  if (typeof tab !== 'string' || !tab) throw new BatchError('Choose a tab.');
+  let sheet: Sheet;
+  try {
+    sheet = await readSheet(batch.sheetFile, tab);
+  } catch (err) {
+    throw new BatchError(err instanceof SheetError ? err.message : `NodeBrain couldn't read "${batch.sheetName}".`);
+  }
+  if (sheet.rows.length === 0) throw new BatchError(`The "${tab}" tab has column names but no rows under them.`);
+  sheets.set(batchId, sheet);
+  updateBatch(batchId, { sheetTab: sheet.tab, sheetHash: sheet.hash });
+  matchColumns(batchId, batch.workflowId, sheet);
 }
 
 export function setFolder(batchId: string, folderToken: unknown): void {
@@ -862,6 +887,7 @@ export async function batchView(batchId: string): Promise<BatchView | null> {
     status: batch.status,
     sheetName: batch.sheetName,
     sheetTab: batch.sheetTab,
+    sheetTabs: sheet?.tabs,
     folderName: batch.folder ? path.basename(batch.folder) || batch.folder : undefined,
     needsFolder: facts.some((f) => f.field.kind === 'file'),
     columns,
