@@ -15,6 +15,7 @@ import {
 import { getCredentialValue } from '../vault/credentialVault';
 import { launchBrowser, closeBrowser, minimizeWindow, BrowserNotFoundError, type LaunchedBrowser } from '../recorder/browserLauncher';
 import { RunCursor } from './runCursor';
+import { RunWindow } from './runWindow';
 import { listRecordings } from '../recorder/recordingSession';
 import { siteKeyToFolderName } from '../recorder/siteIdentity';
 import { captureSiteLook, isDefaultSiteName, siteIconFile } from '../recorder/siteLook';
@@ -223,7 +224,7 @@ interface ActiveRun {
   launched?: LaunchedBrowser;
   closing?: Promise<void>;
   // The window opens minimized. Once it has come forward (a pause for the
-  // person, "Show the browser", a repair), the run's end brings NodeBrain
+  // person, "Watch this run", a repair), the run's end brings NodeBrain
   // back in front of where it was.
   shown?: boolean;
 }
@@ -539,12 +540,13 @@ class Replay {
   // row NodeBrain was closed in the middle of shows how far it got.
   private progressBusy = false;
   private progressAt = 0;
-  // The pointer drawn on the page while the window is showing (runCursor.ts).
-  private cursor = new RunCursor({
-    shown: () => !!this.entry.shown,
+  // Whether the window is showing, asked from the browser (runWindow.ts).
+  private window = new RunWindow({
     browser: () => this.entry.launched?.browser,
     context: () => this.context,
   });
+  // The pointer drawn on the page while it is (runCursor.ts).
+  private cursor = new RunCursor(this.window);
 
   constructor(
     private run: WorkflowRun, private workflow: Workflow, private site: SiteAgent,
@@ -704,8 +706,12 @@ class Replay {
       this.watchDialogs(p);
       if (this.catchingFileDialogs) p.on('filechooser', this.onFileDialog);
       // A popup opens as its own window, in front; it joins the run's window
-      // in the taskbar unless the person has that one up.
-      if (!this.entry.shown) void minimizeWindow(browser, context, p);
+      // in the taskbar unless the person has that one up, however they
+      // brought it up (runWindow.ts).
+      const others = [...this.pages.values()].filter((q) => q !== p && !q.isClosed());
+      void this.window.opensHidden(p, others, !!this.entry.shown).then((hide) => {
+        if (hide ?? !this.entry.shown) return minimizeWindow(browser, context, p);
+      });
     });
     // No bringToFront: the run goes on in the minimized window.
     this.watchSiteLook(first);
@@ -846,8 +852,8 @@ class Replay {
     const file = path.join(dir, name ?? 'final.png');
     const failures: string[] = [];
     const context = this.context;
-    // Never in a picture: the cursor is taken out first and put back after.
-    const ok = await this.cursor.suspend(() => takeFinalPicture(page, context, file, !!this.entry.shown, !this.credentialFilled, failures))
+    // Never in a picture: the cursor is out while the page is captured.
+    const ok = await takeFinalPicture(page, context, file, !!this.entry.shown, !this.credentialFilled, failures, (work) => this.cursor.suspend(work))
       .catch((err: unknown) => { failures.push(`unexpected: ${err instanceof Error ? err.message : String(err)}`); return false; });
     if (!ok) {
       console.log(`[replay] ${this.run.id}: no ${name === PROGRESS_NEXT ? 'progress' : name ? 'failure' : 'final'} picture (window ${this.entry.shown ? 'showing' : 'minimized'}${this.credentialFilled ? ', saved sign-in used: no page copy' : ''})`);
@@ -1589,6 +1595,7 @@ class Replay {
   private async pause(step: WorkflowStep, page: Page, reason: string): Promise<'done' | 'stopped' | 'unattended'> {
     if (this.run.trigger === 'schedule') return 'unattended';
     this.entry.shown = true;
+    this.window.personHasWindow();
     // The person uses their own pointer now.
     await this.cursor.personHasWindow();
     await page.bringToFront().catch(() => {});
@@ -1959,6 +1966,7 @@ class Replay {
 
     // The window is the person's while it's held: their own file dialogs
     // open, and no cursor is drawn over their pointer.
+    this.window.personHasWindow();
     await this.cursor.personHasWindow();
     const catching = this.catchingFileDialogs;
     this.catchFileDialogs(false);

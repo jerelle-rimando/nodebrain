@@ -1,16 +1,16 @@
-import type { Browser, BrowserContext, CDPSession, Locator, Page } from 'playwright-core';
+import type { Locator, Page } from 'playwright-core';
 import { CURSOR_FONT_WOFF2_BASE64 } from './cursorFont';
+import type { RunWindow } from './runWindow';
 
 // The cursor NodeBrain draws on the page while a run's window is showing:
 // a pointer with a "nodebrain" label, gliding to each element just before
 // the step acts on it, so a person watching can follow the run.
 //
-// Drawn only while the window is showing. A run's window starts minimized
-// and stays that way unless the person brings it up ("Show the browser", a
-// pause, a repair), so for nearly every run (and every batch row) aim()
-// returns at once: nothing is injected, nothing is waited for. Once the
-// window has been up, each aim asks the browser whether it's minimized
-// again (one DevTools call) and draws nothing if it is.
+// Drawn only while the window is showing. A run's window starts minimized;
+// each aim asks the browser whether it still is (runWindow.ts, about 2 ms)
+// and draws nothing then: nothing is injected, nothing else is waited for.
+// Asked every time rather than remembered, because the person can bring the
+// window up from the taskbar without NodeBrain hearing of it.
 //
 // It must never change a run:
 //   - It lives in a closed shadow root under one element added to <html>
@@ -22,7 +22,8 @@ import { CURSOR_FONT_WOFF2_BASE64 } from './cursorFont';
 //   - The glide and fades animate an element inside the shadow root, so the
 //     page's MutationObservers (and pageActivity's quiet check) see only the
 //     host going in once per page and out when it's hidden.
-//   - It's taken out before every picture (suspend) and put back after.
+//   - It's taken out before every picture (suspend) and put back after, and
+//     a picture waits for a cursor that is just being drawn.
 //   - It's taken out while the person has the window (a pause, Take
 //     Control, a repair) and back when the run carries on.
 //   - Every call into the page is capped, so a busy page can't hold up a
@@ -51,7 +52,7 @@ const SCROLL_CAP_MS = 2_000;
 const PAGE_SCRIPT = `async (a) => {
   const KEY = '__nodebrainRunCursor';
   let c = window[KEY];
-  if (a.op === 'remove') { if (c && c.host.isConnected) c.host.remove(); return 'removed'; }
+  if (a.op === 'remove') { if (c) { c.removals++; c.host.remove(); } return 'removed'; }
   if (a.op === 'out') {
     if (!c || !c.host.isConnected) return 'none';
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -83,7 +84,7 @@ const PAGE_SCRIPT = `async (a) => {
       + '<path d="M3 2.5L20.5 10.6L12.4 12.6L9.6 20.6Z" fill="#1F6FD6" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/></svg>'
       + '<div class="l">nodebrain</div>';
     root.append(style, el);
-    c = { host, el };
+    c = { host, el, removals: 0 };
     Object.defineProperty(window, KEY, { value: c, configurable: true });
     try {
       if (![...document.fonts].some((f) => f.family === '"NodeBrain Cursor Inter"' || f.family === 'NodeBrain Cursor Inter')) {
@@ -93,6 +94,8 @@ const PAGE_SCRIPT = `async (a) => {
         await Promise.race([face.load(), new Promise((r) => setTimeout(r, 150))]).catch(() => {});
       }
     } catch (e) { /* system-ui */ }
+    // Taken out while the font loaded (a picture is due): stay out.
+    if (c.removals) return 'removed';
   }
   if (!c.host.isConnected) {
     made = true;
@@ -151,46 +154,20 @@ export class RunCursor {
   private suspended = 0;
   // The person has the window (pause, Take Control, repair).
   private away = false;
-  private session?: CDPSession;
-  private targets = new WeakMap<Page, string>();
+  // The draw going on in a page now; a picture waits for it (suspend).
+  private drawing?: Promise<string>;
   // Test hook: a log of every aim (timings, where the tip went).
   readonly log: Array<{ ms: number; drew: string; x?: number; y?: number }> = [];
 
-  constructor(private ctx: { shown: () => boolean; browser: () => Browser | undefined; context: () => BrowserContext | undefined }) {}
-
-  // Whether the window this page is in is up on the screen. Never asks the
-  // browser for a window that was never brought up.
-  private async showing(page: Page): Promise<boolean> {
-    if (!this.ctx.shown() || page.isClosed()) return false;
-    const browser = this.ctx.browser();
-    const context = this.ctx.context();
-    if (!browser || !context) return false;
-    try {
-      let targetId = this.targets.get(page);
-      if (!targetId) {
-        const s = await context.newCDPSession(page);
-        targetId = (await s.send('Target.getTargetInfo')).targetInfo.targetId;
-        await s.detach().catch(() => {});
-        this.targets.set(page, targetId);
-      }
-      this.session ??= await browser.newBrowserCDPSession();
-      const { windowId } = await this.session.send('Browser.getWindowForTarget', { targetId });
-      const { bounds } = await this.session.send('Browser.getWindowBounds', { windowId });
-      return bounds.windowState !== 'minimized';
-    } catch {
-      this.session = undefined;
-      return false;
-    }
-  }
+  constructor(private window: RunWindow) {}
 
   // Before a step acts on `el`: scroll it into view, then move the tip to
   // its centre and wait until it's there. Returns at once when the window
   // isn't showing.
   async aim(page: Page, el: Locator): Promise<void> {
-    if (!this.ctx.shown()) return;
     const started = Date.now();
     this.away = false;
-    if (this.suspended > 0 || !(await this.showing(page))) {
+    if (this.suspended > 0 || !(await this.window.showing(page))) {
       await this.takeOut(page);
       this.log.push({ ms: Date.now() - started, drew: 'not showing' });
       return;
@@ -205,18 +182,22 @@ export class RunCursor {
     // so the cursor is drawn in the top page, over the frame.
     const to = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
     const drew = await this.draw(page, to, true);
-    if (drew !== 'failed') this.point = to;
+    if (drew !== 'failed' && drew !== 'not showing') this.point = to;
     this.log.push({ ms: Date.now() - started, drew, ...to });
   }
 
   private async draw(page: Page, to: Point, glide: boolean): Promise<string> {
     // Other windows (a pop-up) let theirs go: one cursor at a time.
     for (const other of [...this.on]) if (other !== page) await this.takeOut(other);
+    // A picture began while the step was getting here: nothing goes in.
+    if (this.suspended > 0) return 'not showing';
     this.on.add(page);
-    return capped(
+    const drawing = capped(
       page.evaluate(pageFn, { op: 'aim', x: to.x, y: to.y, from: this.point ?? null, glide, font: CURSOR_FONT_WOFF2_BASE64 }),
       PAGE_CALL_CAP_MS, 'failed',
     );
+    this.drawing = drawing;
+    try { return await drawing; } finally { if (this.drawing === drawing) this.drawing = undefined; }
   }
 
   private async takeOut(page: Page): Promise<void> {
@@ -233,16 +214,19 @@ export class RunCursor {
   // The run carries on after a pause or repair: back where it was.
   async back(page: Page | undefined): Promise<void> {
     this.away = false;
-    if (!page || !this.point || this.suspended > 0 || !(await this.showing(page))) return;
+    if (!page || !this.point || this.suspended > 0 || !(await this.window.showing(page))) return;
     await this.draw(page, this.point, false);
   }
 
-  // Around every picture: out before, back after (unless the person has
-  // the window, or the run has moved on to another page meanwhile).
+  // Around the moment a picture is captured: out before, back after (unless
+  // the person has the window, or the run has moved on to another page
+  // meanwhile).
   async suspend<T>(work: () => Promise<T>): Promise<T> {
     this.suspended++;
-    const was = [...this.on];
+    let was: Page[] = [];
     try {
+      await this.drawing;
+      was = [...this.on];
       await Promise.all(was.map((p) => this.takeOut(p)));
       return await work();
     } finally {

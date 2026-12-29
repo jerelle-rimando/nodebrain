@@ -32,6 +32,7 @@ const SHOT_TIMEOUT_MS = 5_000;
 const COPY_LOAD_TIMEOUT_MS = 10_000;
 
 type ControlValue = string | boolean | null;
+type WithoutCursor = <T>(work: () => Promise<T>) => Promise<T>;
 
 // Page-side: each form control's current value, in document order; null for
 // ones that mustn't be copied. A string, not a function: the dev server
@@ -62,20 +63,23 @@ const writeValues = new Function(`return ${WRITE_VALUES}`)() as (values: Control
 // attempt, and the error as thrown), for the caller's log. They're raw: a
 // Playwright message can carry the page's address or markup, so the caller
 // redacts them and decides whether they may be logged at all.
+// `withoutCursor` is put around just the moments the page itself is captured
+// (runCursor.ts suspend). Drawing the copy takes a second or two and doesn't
+// touch the page, so the person watching keeps the cursor meanwhile.
 export async function takeFinalPicture(
   page: Page, context: BrowserContext, file: string, windowShown: boolean, copyAllowed: boolean,
-  failures?: string[],
+  failures?: string[], withoutCursor: WithoutCursor = (work) => work(),
 ): Promise<boolean> {
   if (page.isClosed()) return false;
   // The person has the window up: a real picture. If it was minimized again
   // since, the screenshot times out and the copy is made instead.
   if (windowShown) {
-    const ok = await page.screenshot({ path: file, timeout: SHOT_TIMEOUT_MS })
+    const ok = await withoutCursor(() => page.screenshot({ path: file, timeout: SHOT_TIMEOUT_MS }))
       .then(() => true, (err: unknown) => { failures?.push(`screenshot: ${errorText(err)}`); return false; });
     if (ok) return true;
   }
   if (!copyAllowed) return false;
-  return pictureFromCopy(page, context, file, failures);
+  return pictureFromCopy(page, context, file, failures, withoutCursor);
 }
 
 function errorText(err: unknown): string {
@@ -106,14 +110,16 @@ export function removeLeftoverCopies(runsDir: string): number {
   return removed;
 }
 
-async function pictureFromCopy(page: Page, context: BrowserContext, file: string, failures?: string[]): Promise<boolean> {
+async function pictureFromCopy(
+  page: Page, context: BrowserContext, file: string, failures: string[] | undefined, withoutCursor: WithoutCursor,
+): Promise<boolean> {
   const mhtmlFile = `${file}.mhtml`;
   let copyBrowser: Browser | undefined;
   try {
     const size = await page.evaluate('({ w: window.innerWidth, h: window.innerHeight })').catch(() => null) as { w: number; h: number } | null;
     const values = await page.evaluate(readValues).catch(() => [] as ControlValue[]);
     const session = await context.newCDPSession(page);
-    const { data } = await session.send('Page.captureSnapshot', { format: 'mhtml' });
+    const { data } = await withoutCursor(() => session.send('Page.captureSnapshot', { format: 'mhtml' }));
     await session.detach().catch(() => {});
     fs.writeFileSync(mhtmlFile, data, 'utf8');
 
