@@ -4,9 +4,9 @@ import { getDataDir } from '../db/database';
 import { siteKeyToFolderName } from '../recorder/siteIdentity';
 import type { SiteAgent } from '../../shared-types';
 
-// Brings a site's open browser window to the front ("Show the browser" on a
-// run). Uses the browser's own DevTools address (localhost only, the port the
-// window was opened with) to activate its tab, so nothing here touches the
+// Brings a site's open browser window to the front ("Watch this run" on a
+// run or a batch). Uses the browser's own DevTools address (localhost only,
+// the port the window was opened with) to activate its tab, so nothing here touches the
 // run's connection: the replay engine keeps driving the window as before.
 // Windows may only flash the taskbar button if another app has focus.
 

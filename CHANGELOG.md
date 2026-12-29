@@ -4,6 +4,16 @@ What changed in each NodeBrain release, newest first. Downloads are on the [Rele
 
 Entries before 0.6.0 are taken from the release notes published with each version on GitHub. Their install instructions and "what's coming" sections are left out.
 
+## Unreleased
+
+### Better
+
+- Watch this run: a button on the run and spreadsheet screens that shows the browser so you can follow along.
+
+### Fixes
+
+- Fixed: the NodeBrain cursor didn't appear when you opened the browser window yourself during a run.
+
 ## 0.7.0 (2026-12-13)
 
 ### Security

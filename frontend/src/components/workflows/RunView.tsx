@@ -221,7 +221,7 @@ export function RunView({ workflowId, runId, onBack, onRunAgain }: {
         <div className="px-6 py-3 border-t border-brain-border bg-brain-surface flex-shrink-0 flex items-center gap-2">
           <button type="button" onClick={showBrowser}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs border border-brain-border text-brain-text hover:border-brain-border-bright rounded-lg transition-colors">
-            <AppWindow size={13} /> Show the browser
+            <AppWindow size={13} /> Watch this run
           </button>
           {raiseProblem && <p role="alert" className="text-xs text-brain-text-dim">{raiseProblem}</p>}
           <button type="button" onClick={stopRun} disabled={stopping}

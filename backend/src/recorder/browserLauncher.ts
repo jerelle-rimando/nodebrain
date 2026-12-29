@@ -168,7 +168,7 @@ export async function launchBrowser(profileDir: string, startUrl: string, opts: 
 // it. Measured on Chrome 157: a minimized window still renders (rAF runs,
 // visibilityState stays "visible"), and clicks, typing and screenshots work.
 // Page.bringToFront and /json/activate both restore it, so pausing for the
-// person and "Show the browser" bring it back as before.
+// person and "Watch this run" bring it back as before.
 export async function minimizeWindow(browser: Browser, context: BrowserContext, target?: Page): Promise<void> {
   try {
     const page = target ?? context.pages()[0] ?? (await context.newPage());

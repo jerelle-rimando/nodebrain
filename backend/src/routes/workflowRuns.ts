@@ -191,7 +191,7 @@ workflowRunsRouter.post('/workflow-runs/:id/cancel', (req: Request, res: Respons
   res.json({ success: true, data: { runId: req.params.id } });
 });
 
-// "Show the browser": brings the run's window to the front.
+// "Watch this run": brings the run's window to the front.
 workflowRunsRouter.post('/workflow-runs/:id/raise', async (req: Request, res: Response) => {
   const run = getRunById(req.params.id);
   const site = run ? getSiteAgentById(run.siteAgentId) : null;

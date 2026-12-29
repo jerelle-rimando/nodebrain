@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Lock, Paperclip, X } from 'lucide-react';
+import { AppWindow, Lock, Paperclip, X } from 'lucide-react';
 import type { BatchRowView, BatchView, RunForm } from '@shared/types';
 import { api } from '../../utils/api';
 import { BackLink, WorkflowHeader } from './RunFormScreen';
@@ -556,6 +556,19 @@ function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew,
   const c = { ...batch.counts, skipped: batch.counts.skipped - notPicked };
   const total = batch.rows.length - notPicked;
   const settled = c.done + c.failed + c.skipped;
+  // A row held for a fix is opened from its own line below instead.
+  const watchId = current && !current.waitingForFix ? current.runId : undefined;
+  const [watchProblem, setWatchProblem] = useState<string | null>(null);
+  useEffect(() => { setWatchProblem(null); }, [watchId]);
+  async function watch() {
+    if (!watchId) return;
+    setWatchProblem(null);
+    try {
+      await api.raiseRunBrowser(watchId);
+    } catch (e) {
+      setWatchProblem(messageOf(e, "Couldn't bring the browser window forward. Look for it on your taskbar."));
+    }
+  }
   const canResume = !going && (c.pending > 0 || c.failed > 0);
 
   const status = batch.status === 'running' ? (current ? `Running row ${current.rowNumber}: ${settled} of ${total} finished` : 'Starting the next row…')
@@ -568,6 +581,12 @@ function Progress({ form, batch, busy, problem, onBack, onOpenRun, onAct, onNew,
   const footer = going ? (
     <>
       {problem && <p role="alert" className="mb-3 text-[13px] text-brain-error">{problem}</p>}
+      {watchProblem && <p role="alert" className="mb-3 text-[13px] text-brain-warning">{watchProblem}</p>}
+      <div className="mb-2.5 grid">
+        <PlainButton onClick={() => { void watch(); }} disabled={!watchId}>
+          <span className="flex w-full items-center justify-center gap-2"><AppWindow size={16} aria-hidden="true" />Watch this run</span>
+        </PlainButton>
+      </div>
       <div className="grid grid-cols-2 gap-2.5">
         <PlainButton onClick={() => onAct(() => api.pauseBatch(batch.id))} disabled={busy || batch.status !== 'running'}>
           <span className="w-full text-center">Pause</span>

@@ -274,7 +274,7 @@ export function doByHand(runId: string): void {
 export async function takeStoppedPicture(runId: string): Promise<void> {
   const hold = getRepairHold(runId);
   if (!hold) throw new RepairError('The browser window for this run has closed, so there’s no page to show.');
-  if (!(await hold.takePicture())) throw new RepairError('Couldn’t take a picture of the page. Use “Show the browser” to look at it.');
+  if (!(await hold.takePicture())) throw new RepairError('Couldn’t take a picture of the page. Look for the browser window on your taskbar.');
 }
 
 // "Close the browser, fix it later": a live run stops waiting and ends.
