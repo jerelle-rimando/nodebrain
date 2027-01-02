@@ -137,3 +137,36 @@ test('request logs, which would hold IP addresses, are off', () => {
   assert.match(config, /"invocation_logs": false/);
   assert.doesNotMatch(config, /"traces"/);
 });
+
+test('the saved queries give the right answers', async () => {
+  await clear();
+  const A = '11111111-2222-4333-8444-555555555555';
+  const B = '66666666-2222-4333-8444-555555555555';
+  const from = (installId, name, day, properties = {}) => event(name, { installId, day, properties: { ...first(name), ...properties } });
+  await send([from(A, 'app_active', dayAgo(14)), from(A, 'app_active', dayAgo(0)),
+    from(A, 'run_finished', dayAgo(0)),
+    from(A, 'run_finished', dayAgo(0), { result: 'failed', reason: 'element_not_found' }),
+    from(A, 'run_finished', dayAgo(0), { result: 'stopped', reason: 'stopped_by_person' }),
+    from(A, 'spreadsheet_ended', dayAgo(0), { result: 'paused', failed: '2-10' }),
+    from(A, 'spreadsheet_started', dayAgo(0), { rows: '11-50' }),
+    from(A, 'spreadsheet_failures', dayAgo(0), { reason: 'element_not_found' }),
+    from(A, 'feature_used', dayAgo(0), { feature: 'watch_run' }),
+    from(A, 'workflow_recorded', dayAgo(0), { date_steps: 'yes' })]);
+  await send([from(B, 'app_active', dayAgo(0))]);
+  const sql = fs.readFileSync(path.join(ROOT, 'queries.sql'), 'utf8').replace(/--.*$/gm, '');
+  const results = [];
+  for (const q of sql.split(';').map((s) => s.trim()).filter(Boolean)) results.push((await db.prepare(q).all()).results);
+  const [returning, runs, started, ended, reasons, features, recorded, ai] = results;
+  assert.equal(results.length, 8);
+  assert.deepEqual(returning.map((r) => [r.active_installs, r.returning_installs]), [[1, 0], [2, 1]]);
+  const monday = new Date(`${returning[1].week_start}T00:00:00Z`);
+  assert.equal(monday.getUTCDay(), 1);
+  assert.ok(Date.now() - monday < 7 * DAY && Date.now() >= monday);
+  assert.equal(runs.length, 3);
+  assert.deepEqual(started.map((r) => r.size_in_rows), ['11-50']);
+  assert.deepEqual(ended.map((r) => [r.result, r.times, r.with_failed_rows, r.with_unsure_rows]), [['paused', 1, 1, 0]]);
+  assert.deepEqual(reasons, [{ reason: 'element_not_found', runs: 1, spreadsheets: 1, installs: 1 }]);
+  assert.deepEqual(features, [{ feature: 'watch_run', times: 1, installs: 1 }]);
+  assert.equal(recorded[0].with_dates, 1);
+  assert.equal(ai[0].installs, 2);
+});

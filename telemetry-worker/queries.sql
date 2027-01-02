@@ -1,80 +1,93 @@
--- Reference queries for the questions the events table is built around.
--- Run with:  wrangler d1 execute nodebrain-telemetry --remote --file queries.sql
--- (or paste one at a time with --command). Every query bounds `day` first so
--- it reads through the primary key's leading column instead of scanning the
--- whole table — D1 bills rows read, too.
+-- Saved questions for the anonymous statistics. From telemetry-worker/:
+--   npx wrangler d1 execute nodebrain-telemetry --remote --file queries.sql
+-- or one at a time with --command. What each event can say is listed in
+-- src/statsSchema.ts. Rows and steps are ranges, so they can't be added up;
+-- these count events. Weeks start on Monday. Every query limits `day` first:
+-- it leads the table's key, and D1 bills rows read.
 
--- Daily active installs, last 30 days.
-SELECT day, COUNT(DISTINCT install_id) AS active_installs
+-- Returning installs by week, last 12 weeks: how many were active, and how
+-- many of those had also been active in an earlier week.
+WITH weeks AS (
+  SELECT DISTINCT install_id, date(day, 'weekday 0', '-6 days') AS week_start
+  FROM events
+  WHERE day >= date('now', '-12 months') AND event = 'app_active'
+),
+firsts AS (SELECT install_id, MIN(week_start) AS first_week FROM weeks GROUP BY install_id)
+SELECT w.week_start,
+       COUNT(*)                        AS active_installs,
+       SUM(w.week_start > f.first_week) AS returning_installs
+FROM weeks w JOIN firsts f USING (install_id)
+WHERE w.week_start >= date('now', '-84 days')
+GROUP BY w.week_start
+ORDER BY w.week_start;
+
+-- Runs by week and how they ended, last 12 weeks (spreadsheet rows aside).
+SELECT date(day, 'weekday 0', '-6 days') AS week_start,
+       json_extract(properties, '$.kind')   AS kind,
+       json_extract(properties, '$.result') AS result,
+       COUNT(*)                   AS runs,
+       COUNT(DISTINCT install_id) AS installs
+FROM events
+WHERE day >= date('now', '-84 days') AND event = 'run_finished'
+GROUP BY week_start, kind, result
+ORDER BY week_start, runs DESC;
+
+-- Spreadsheets started by week and size, last 12 weeks.
+SELECT date(day, 'weekday 0', '-6 days') AS week_start,
+       json_extract(properties, '$.rows') AS size_in_rows,
+       COUNT(*)                   AS spreadsheets,
+       COUNT(DISTINCT install_id) AS installs
+FROM events
+WHERE day >= date('now', '-84 days') AND event = 'spreadsheet_started'
+GROUP BY week_start, size_in_rows
+ORDER BY week_start, spreadsheets DESC;
+
+-- Spreadsheet results by week, last 12 weeks. One that was paused and resumed
+-- counts once each time it ended; each covers only the rows since the last.
+SELECT date(day, 'weekday 0', '-6 days') AS week_start,
+       json_extract(properties, '$.result')        AS result,
+       COUNT(*)                                    AS times,
+       SUM(json_extract(properties, '$.failed') <> '0') AS with_failed_rows,
+       SUM(json_extract(properties, '$.unsure') <> '0') AS with_unsure_rows
+FROM events
+WHERE day >= date('now', '-84 days') AND event = 'spreadsheet_ended'
+GROUP BY week_start, result
+ORDER BY week_start, times DESC;
+
+-- Top failure reasons, last 30 days: single runs and spreadsheets.
+SELECT json_extract(properties, '$.reason') AS reason,
+       SUM(event = 'run_finished')          AS runs,
+       SUM(event = 'spreadsheet_failures')  AS spreadsheets,
+       COUNT(DISTINCT install_id)           AS installs
 FROM events
 WHERE day >= date('now', '-30 days')
-GROUP BY day
-ORDER BY day;
+  AND (event = 'spreadsheet_failures'
+       OR (event = 'run_finished' AND json_extract(properties, '$.result') = 'failed'))
+GROUP BY reason
+ORDER BY runs + spreadsheets DESC;
 
--- Weekly active installs (ISO-ish weeks starting Monday), last 12 weeks.
-SELECT date(day, 'weekday 1', '-7 days') AS week_start,
-       COUNT(DISTINCT install_id) AS active_installs
+-- Feature use, last 30 days: repair and Watch this run, how many times.
+SELECT json_extract(properties, '$.feature') AS feature,
+       COUNT(*)                   AS times,
+       COUNT(DISTINCT install_id) AS installs
 FROM events
-WHERE day >= date('now', '-84 days')
-GROUP BY week_start
-ORDER BY week_start;
+WHERE day >= date('now', '-30 days') AND event = 'feature_used'
+GROUP BY feature
+ORDER BY times DESC;
 
--- Onboarding funnel: how many installs reached each wizard step, last 30 days.
-SELECT step, COUNT(DISTINCT install_id) AS installs
+-- Feature use, last 30 days: what recorded workflows contain.
+SELECT json_extract(properties, '$.steps') AS steps,
+       COUNT(*)                                                AS workflows,
+       SUM(json_extract(properties, '$.uploads') = 'yes')        AS with_uploads,
+       SUM(json_extract(properties, '$.optional_steps') = 'yes') AS with_optional_steps,
+       SUM(json_extract(properties, '$.date_steps') = 'yes')     AS with_dates
 FROM events
-WHERE day >= date('now', '-30 days') AND event = 'onboarding_step'
-GROUP BY step
-ORDER BY installs DESC;
+WHERE day >= date('now', '-30 days') AND event = 'workflow_recorded'
+GROUP BY steps
+ORDER BY workflows DESC;
 
--- ...and how many of those finished onboarding.
-SELECT COUNT(DISTINCT install_id) AS completed
+-- Installs with AI turned on, last 30 days.
+SELECT json_extract(properties, '$.ai_on') AS ai_on, COUNT(DISTINCT install_id) AS installs
 FROM events
-WHERE day >= date('now', '-30 days') AND event = 'onboarding_completed';
-
--- Time to first agent run (minutes since install), last 90 days.
-SELECT COUNT(*)                                        AS installs,
-       MIN(minutes_since_install)                      AS min_minutes,
-       CAST(AVG(minutes_since_install) AS INTEGER)     AS avg_minutes,
-       SUM(minutes_since_install <= 10)                AS within_10_min,
-       SUM(minutes_since_install <= 60)                AS within_1_hour,
-       SUM(minutes_since_install <= 1440)              AS within_1_day
-FROM events
-WHERE day >= date('now', '-90 days') AND event = 'first_agent_run'
-  AND minutes_since_install IS NOT NULL;
-
--- Setup failures by stage and reason code, last 30 days.
-SELECT stage, reason_code,
-       COUNT(*)                   AS failures,
-       COUNT(DISTINCT install_id) AS installs_affected
-FROM events
-WHERE day >= date('now', '-30 days') AND event = 'setup_failed'
-GROUP BY stage, reason_code
-ORDER BY failures DESC;
-
--- Retention: of installs whose day-0 launch fell in the last 60 days, how many
--- launched again on day 1, in days 7-13, and in days 30+ (daysSinceInstall
--- comes from the client, so no install table or join on first_launch needed).
-WITH launches AS (
-  SELECT install_id,
-         date(day, '-' || days_since_install || ' days') AS cohort_day,
-         days_since_install
-  FROM events
-  WHERE day >= date('now', '-90 days') AND event = 'app_launched'
-    AND days_since_install IS NOT NULL
-),
-cohort AS (
-  SELECT DISTINCT install_id FROM launches
-  WHERE days_since_install = 0 AND cohort_day >= date('now', '-60 days')
-)
-SELECT COUNT(*) AS cohort_size,
-       SUM(EXISTS (SELECT 1 FROM launches l WHERE l.install_id = c.install_id AND l.days_since_install = 1))              AS d1,
-       SUM(EXISTS (SELECT 1 FROM launches l WHERE l.install_id = c.install_id AND l.days_since_install BETWEEN 7 AND 13)) AS d7,
-       SUM(EXISTS (SELECT 1 FROM launches l WHERE l.install_id = c.install_id AND l.days_since_install >= 30))             AS d30
-FROM cohort c;
-
--- Daily write volume — compare against the free tier's 100k row writes/day.
-SELECT date(received_at) AS received_day, COUNT(*) AS rows_written
-FROM events
-WHERE day >= date('now', '-14 days')
-GROUP BY received_day
-ORDER BY received_day;
+WHERE day >= date('now', '-30 days') AND event = 'app_active'
+GROUP BY ai_on;
