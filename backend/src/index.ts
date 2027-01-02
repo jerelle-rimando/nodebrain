@@ -37,8 +37,6 @@ import { reconcileOrphanedRuns } from './db/workflowRepository';
 import { removeLeftoverCopies } from './replay/finalPicture';
 import { listenForPickedFiles } from './replay/pickedFiles';
 import { hostGuard, originGuard, keyGuard, isAllowedOrigin, isConfigured, listenForAppConfig, loopbackBindHost, setPort } from './security/apiGuard';
-import { registerTelemetrySubscribers } from './telemetry/subscribers';
-import { emitUsageSnapshot } from './telemetry/usageSnapshot';
 
 // Windows: the MCP SDK only sets windowsHide when it detects Electron
 // (via 'type' in process). This backend runs as a standalone Node process,
@@ -278,16 +276,6 @@ async function main() {
 
     startScheduler();
     console.log('✅ Scheduler ready');
-
-    registerTelemetrySubscribers();
-
-    // A few minutes after startup, not immediately — snapshot collection
-    // shouldn't compete with the slow boot path above (DB init, scheduler,
-    // tool registry, RAG). One-shot per process lifetime, which is also one
-    // per app launch since this only runs through main().
-    setTimeout(() => {
-      emitUsageSnapshot().catch((err) => console.warn('[Telemetry] usage snapshot failed:', err));
-    }, 3 * 60 * 1000);
 
     initializeToolRegistry({ deferCredentialFree: !aiInUse })
       .then(() => console.log('✅ Tool registry ready'))

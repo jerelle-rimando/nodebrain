@@ -22,19 +22,6 @@ export function getSuccessRate(): number {
   return totalTasks > 0 ? (taskRow?.completed ?? 0) / totalTasks : 0;
 }
 
-// Agents that have never had a task run against them — same LEFT JOIN shape
-// as topExpensiveTasks below (tasks joined onto the owning row), just with
-// the direction flipped: rows with no matching task at all.
-export function getAgentsNeverRunCount(): number {
-  const row = dbGet<{ count: number }>(
-    `SELECT COUNT(*) AS count
-     FROM agents a
-     LEFT JOIN tasks t ON t.agent_id = a.id
-     WHERE t.id IS NULL`,
-  );
-  return row?.count ?? 0;
-}
-
 // GET /api/analytics
 router.get('/', (_req, res) => {
   try {

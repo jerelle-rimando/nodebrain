@@ -9,7 +9,6 @@ import {
   type ServerStatus,
 } from '../mcp/toolRegistry';
 import { slackAuthTest } from '../mcp/slackAuth';
-import { telemetry } from '../utils/telemetry';
 
 const router = Router();
 
@@ -62,8 +61,6 @@ router.post('/:provider/enable', async (req, res) => {
 type CredentialReason = 'invalid_credential' | 'not_configured' | 'network' | 'unknown';
 type TestReason = CredentialReason | 'server_failed' | 'server_starting';
 
-const CREDENTIAL_REASONS = new Set<TestReason>(['invalid_credential', 'not_configured', 'network', 'unknown']);
-
 interface CredentialResult {
   ok: boolean;
   message: string;
@@ -78,17 +75,10 @@ function isNetworkError(err: unknown): boolean {
   return false;
 }
 
-// Every /test response funnels through here so a failed test with a known
-// credential reason also reports setup_failed — reusing the same typed reason
-// the UI gets, never the free-text message. Server failures are already
-// reported once, at connect time, by mcpClient.
 function sendTestResult(
   res: Response,
   result: { success: boolean; message: string; reason?: TestReason; connected: boolean; serverState?: ServerStatus['state'] },
 ): void {
-  if (!result.success && result.reason && CREDENTIAL_REASONS.has(result.reason)) {
-    telemetry('setup_failed', { stage: 'credential', reasonCode: result.reason });
-  }
   res.json({ success: true, data: result });
 }
 

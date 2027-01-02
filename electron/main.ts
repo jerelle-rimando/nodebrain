@@ -31,10 +31,6 @@ interface StoreSchema {
   onboardingComplete: boolean;
   backendUrl?: string;
   telemetry: TelemetryConsentState;
-  // Bounded launch history for retention metrics — local bookkeeping only,
-  // never transmitted itself. What ships per launch is a single
-  // daysSinceInstall number (see recordAppLaunch below).
-  telemetryLaunchHistory?: string[];
   // Set once the upgrade consent prompt has been shown, whatever the answer,
   // so it is never shown again (see promptUpgraderForTelemetryConsent).
   telemetryConsentPrompted?: boolean;
@@ -329,15 +325,6 @@ function ensureTelemetryIdentity(): TelemetryConsentState {
     consent: existing?.consent ?? 'unset',
   };
   store.set('telemetry', telemetry);
-  // An identity minted after setup already completed means an upgrade from a
-  // pre-telemetry build (v0.3.x), not a new install — it isn't their first
-  // launch, and firstLaunchAt is only the upgrade date, so send nothing
-  // rather than a wrong new-install signal.
-  if (store.get('setupComplete')) return telemetry;
-  // Consent doesn't exist yet at this point (this is the very first launch) —
-  // queue it for emitConsentAwareTelemetry to flush once the wizard's consent
-  // screen resolves, same as app_launched below.
-  pendingPreConsentEvents.push({ event: 'first_launch', properties: {} });
   return telemetry;
 }
 
@@ -532,30 +519,6 @@ function processTelemetryEvent(eventName: unknown, properties: unknown): void {
   }
 }
 
-// ── Telemetry: pre-consent buffering ──────────────────────────────────────────
-// Some events (first_launch, the day-0 app_launched, and a setup failure hit
-// during the wizard's local-AI-setup screen) happen before the wizard's
-// consent screen is ever reached — consent is still 'unset' at that point,
-// and processTelemetryEvent above silently drops anything sent while unset.
-// Buffered here in memory instead of dropped outright, and flushed by
-// telemetry:set-consent once the user grants consent; a denial (or the
-// wizard never being finished) discards the buffer, per the "no consent, no
-// data" rule the rest of telemetry follows. Held only in memory — never
-// written to disk — so it can't outlive this run of the app.
-let pendingPreConsentEvents: Array<{ event: string; properties: Record<string, unknown> }> = [];
-
-function emitConsentAwareTelemetry(eventName: string, properties: Record<string, unknown> = {}): void {
-  const telemetry = store.get('telemetry') as TelemetryConsentState | undefined;
-  if (!telemetry || telemetry.consent === 'unset') {
-    pendingPreConsentEvents.push({ event: eventName, properties });
-    return;
-  }
-  // Already decided (granted or denied) — processTelemetryEvent applies the
-  // same consent check and drops it if denied, exactly like every other
-  // post-onboarding event.
-  processTelemetryEvent(eventName, properties);
-}
-
 // ── Telemetry: recording a consent decision ───────────────────────────────────
 // The single place consent changes, shared by the wizard and Settings (via
 // telemetry:set-consent) and the upgrade prompt below. Never throws.
@@ -563,19 +526,7 @@ function applyTelemetryConsent(value: 'granted' | 'denied'): 'granted' | 'denied
   try {
     const telemetry = ensureTelemetryIdentity();
     store.set('telemetry', { ...telemetry, consent: value });
-    if (value === 'granted') {
-      // Consent just resolved — replay anything minted before this point
-      // (first_launch, day-0 app_launched, an early setup_failed) now that
-      // there's somewhere safe for it to land.
-      for (const evt of pendingPreConsentEvents) {
-        processTelemetryEvent(evt.event, evt.properties);
-      }
-    } else {
-      // Withdrawing (or never giving) consent means nothing queued should
-      // survive — don't keep data staged for a send that won't happen.
-      clearTelemetryQueue();
-    }
-    pendingPreConsentEvents = [];
+    if (value === 'denied') clearTelemetryQueue();
     log(`[TELEMETRY] consent set to "${value}"`);
     return value;
   } catch (err) {
@@ -627,31 +578,6 @@ async function promptUpgraderForTelemetryConsent(): Promise<void> {
   } catch (err) {
     log(`[TELEMETRY] upgrade consent prompt failed: ${err}`);
   }
-}
-
-// ── Telemetry: per-launch record (retention metrics) ───────────────────────────
-// Local history is capped so it can never grow unbounded; only ever read to
-// bound its own length, never transmitted. What ships per launch is a single
-// daysSinceInstall number, which is enough for the server to derive D2/D7/D30
-// without ever seeing a launch history.
-const TELEMETRY_LAUNCH_HISTORY_MAX = 90;
-
-function recordAppLaunch(telemetry: TelemetryConsentState): void {
-  try {
-    const history = (store.get('telemetryLaunchHistory') as string[] | undefined) ?? [];
-    history.push(new Date().toISOString());
-    if (history.length > TELEMETRY_LAUNCH_HISTORY_MAX) {
-      history.splice(0, history.length - TELEMETRY_LAUNCH_HISTORY_MAX);
-    }
-    store.set('telemetryLaunchHistory', history);
-  } catch (err) {
-    log(`[TELEMETRY] recordAppLaunch: failed to persist launch history: ${err}`);
-  }
-
-  const daysSinceInstall = Math.floor(
-    (Date.now() - new Date(telemetry.firstLaunchAt).getTime()) / (24 * 60 * 60 * 1000),
-  );
-  emitConsentAwareTelemetry('app_launched', { daysSinceInstall });
 }
 
 // ── Telemetry: loopback listener for the backend ──────────────────────────────
@@ -738,7 +664,6 @@ function startTelemetryTransport(): void {
 // ── Start backend ─────────────────────────────────────────────────────────────
 async function startBackend(): Promise<void> {
   const vaultSecret = await getOrCreateVaultSecret();
-  const telemetryIdentity = ensureTelemetryIdentity();
 
   const backendEntry = isDev
     ? path.join(__dirname, '../backend/src/index.ts')
@@ -778,7 +703,6 @@ async function startBackend(): Promise<void> {
       ELECTRON_RUN_AS_NODE: '1',
       ELECTRON_RUN: 'true',
       ...(telemetryListenerPort && { NODEBRAIN_TELEMETRY_PORT: String(telemetryListenerPort) }),
-      NODEBRAIN_FIRST_LAUNCH_AT: telemetryIdentity.firstLaunchAt,
       NODEBRAIN_AI_IN_USE: aiInUse() ? '1' : '0',
       ...(!isDev && { NODEBRAIN_DATA_DIR: path.join(app.getPath('userData'), 'data') }),
       ...(hasBundledNpm && { NODEBRAIN_NPX_CLI: npxCli, NODEBRAIN_NODE_SHIM_DIR: nodeShimDir }),
@@ -1799,7 +1723,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
     } catch (err) {
       log(`start-local-setup: could not create data folders: ${err}`);
       emit('setSetupFailed', 'engine', "Couldn't create the folders needed for setup. Please try again.");
-      emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'folder_create_failed' });
       return { success: false };
     }
 
@@ -1816,7 +1739,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
       } catch (err) {
         log(`start-local-setup: engine download failed: ${err}`);
         emit('setSetupFailed', 'engine', "Couldn't download the engine. Check your internet connection and try again.");
-        emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'download_failed' });
         return { success: false };
       }
 
@@ -1827,7 +1749,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
         log(`start-local-setup: hashing the download failed: ${err}`);
         try { fs.unlinkSync(zipPath); } catch { /* ignore */ }
         emit('setSetupFailed', 'engine', "Couldn't verify the downloaded file. Please try again.");
-        emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'checksum_failed' });
         return { success: false };
       }
 
@@ -1837,7 +1758,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
         log(`start-local-setup: SHA256 mismatch — expected ${OLLAMA_ENGINE.sha256}, got ${actualHash}`);
         try { fs.unlinkSync(zipPath); } catch { /* ignore */ }
         emit('setSetupFailed', 'engine', "The downloaded file didn't match what we expected, so it was deleted for safety. Please try again.");
-        emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'checksum_mismatch' });
         return { success: false };
       }
 
@@ -1848,7 +1768,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
       } catch (err) {
         log(`start-local-setup: unzip failed: ${err}`);
         emit('setSetupFailed', 'engine', "Couldn't unpack the engine. Please try again.");
-        emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'unzip_failed' });
         return { success: false };
       }
 
@@ -1856,7 +1775,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
       if (!enginePath) {
         log('start-local-setup: ollama.exe not found after unpacking');
         emit('setSetupFailed', 'engine', "The engine didn't unpack as expected. Please try again.");
-        emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'unzip_failed' });
         return { success: false };
       }
     } else {
@@ -1870,7 +1788,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
     } catch (err) {
       log(`start-local-setup: engine failed to start: ${err}`);
       emit('setSetupFailed', 'engine', 'The local AI engine failed to start. Please try again.');
-      emitConsentAwareTelemetry('setup_failed', { stage: 'engine', reasonCode: 'spawn_failed' });
       return { success: false };
     }
 
@@ -1882,7 +1799,6 @@ ipcMain.handle('get-app-version', () => app.getVersion());
     } catch (err) {
       log(`start-local-setup: model pull failed: ${err}`);
       emit('setSetupFailed', 'model', "Couldn't download the AI model. Check your internet connection and try again.");
-      emitConsentAwareTelemetry('setup_failed', { stage: 'model', reasonCode: 'pull_failed' });
       return { success: false };
     }
 
@@ -1966,7 +1882,6 @@ function registerPowerMonitorListeners(): void {
 app.whenReady().then(async () => {
   process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
   log('App ready');
-  recordAppLaunch(ensureTelemetryIdentity());
   await startTelemetryListener();
   registerPowerMonitorListeners();
   registerIpcHandlers();
