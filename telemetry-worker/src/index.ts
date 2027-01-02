@@ -1,9 +1,17 @@
 // NodeBrain telemetry ingest. Runs in a V8 isolate on Cloudflare Workers —
 // web platform APIs only (fetch, Request/Response, crypto.subtle), no Node.
 //
-// POST /events  body: JSON array of event envelopes, as written by the
-// Electron main process to telemetry-queue.jsonl:
+// POST /events  body: JSON array of events, in one of two shapes:
+//   { id, installId, event, day, appVersion, windows, properties }
+//     what the app sends now. Every value must be on the fixed lists in
+//     statsSchema.ts; anything else, or any extra key, drops the event.
 //   { installId, event, ts, appVersion, platform, osRelease, properties }
+//     from 0.7.0 and before (KNOWN_EVENTS). Accepted while those are in use;
+//     to stop, remove KNOWN_EVENTS and validateOldEvent.
+//
+// A daily cleanup (the cron in wrangler.jsonc) deletes events older than 12
+// months. Only the date an event arrived is stored, never the time. Nothing
+// from an event is ever logged, only how many were dropped.
 //
 // Responses (the client keys its retry/clear decision off these):
 //   200  every valid event in the batch is committed (or was already stored),
@@ -26,6 +34,10 @@
 // event that is invalid now (unknown name, stale timestamp) stays invalid
 // forever, and per-event 400s would make the client spend one request per bad
 // event working through a backlog.
+
+import {
+  APP_VERSION_RE as STATS_VERSION_RE, buildProperties, DAY_RE, ENVELOPE_KEYS, STATS_EVENTS, UUID_RE as STATS_UUID_RE, WINDOWS_VERSIONS,
+} from './statsSchema';
 
 const AUTH_HEADER = 'x-nodebrain-telemetry-key';
 
@@ -58,10 +70,7 @@ const MIN_TS_MS = Date.UTC(2026, 8, 1);
 const MAX_EVENT_AGE_MS = 90 * DAY_MS;
 const MAX_CLOCK_SKEW_MS = 2 * DAY_MS;
 
-// Every event name the app emits. Keep in sync with the keys of
-// TELEMETRY_EVENT_ALLOWLIST in electron/main.ts — a name missing here is
-// dropped server-side, so add it here (and deploy) before shipping a client
-// that sends it.
+// The events of 0.7.0 and before, none of which newer versions send.
 const KNOWN_EVENTS = new Set([
   'first_launch',
   'app_launched',
@@ -115,6 +124,7 @@ interface EventRow {
   osRelease: string;
   properties: Record<string, unknown>;
   propertiesJson: string;
+  id?: string; // new events only: their random ID, which makes a re-send harmless
 }
 
 class BadEvent extends Error {}
@@ -187,14 +197,14 @@ export default {
     const rejectionSummary = rejected.length > 0
       ? { rejectedCount: rejected.length, rejected: rejected.slice(0, MAX_REJECTIONS_REPORTED) }
       : {};
-    if (rejected.length > 0) console.warn('dropped invalid events', { batchSize: payload.length, ...rejectionSummary });
+    if (rejected.length > 0) console.warn('dropped invalid events', { batchSize: payload.length, rejectedCount: rejected.length });
     if (batchInstallId === null) return json(200, { accepted: 0, inserted: 0, ...rejectionSummary });
 
     if (!(await withinRateLimit(env.INSTALL_RATE_LIMITER, batchInstallId))) {
       return json(429, { error: 'rate_limited' }, { 'Retry-After': '60' });
     }
 
-    const receivedAt = new Date().toISOString();
+    const receivedAt = new Date().toISOString().slice(0, 10);
     const insert = env.DB.prepare(
       `INSERT OR IGNORE INTO events (
          day, event, install_id, ts, dedup, received_at, app_version, platform, os_release,
@@ -206,7 +216,7 @@ export default {
       row.event,
       row.installId,
       row.ts,
-      await dedupKey(row.propertiesJson),
+      row.id ?? (await dedupKey(row.propertiesJson)),
       receivedAt,
       row.appVersion,
       row.platform,
@@ -233,6 +243,10 @@ export default {
     // inserted < accepted means some rows were already stored by an earlier
     // attempt whose response never reached the client.
     return json(200, { accepted: rows.length, inserted, ...rejectionSummary });
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await env.DB.prepare(`DELETE FROM events WHERE day < date('now', '-12 months')`).run();
   },
 } satisfies ExportedHandler<Env>;
 
@@ -264,11 +278,40 @@ function secretMatches(provided: string | null, configured: string | undefined):
 
 function validateEvent(item: unknown, now: number): EventRow {
   if (!isPlainObject(item)) throw new BadEvent('event must be an object');
+  return typeof item.event === 'string' && Object.hasOwn(STATS_EVENTS, item.event)
+    ? validateStatsEvent(item, now)
+    : validateOldEvent(item, now);
+}
+
+// Reasons name the field at fault, never what was in it.
+function validateStatsEvent(item: Record<string, unknown>, now: number): EventRow {
+  const { id, installId, day, appVersion, windows, properties } = item;
+  if (Object.keys(item).length !== ENVELOPE_KEYS.length) throw new BadEvent('unexpected fields');
+  if (typeof id !== 'string' || !STATS_UUID_RE.test(id)) throw new BadEvent('id');
+  if (typeof installId !== 'string' || !STATS_UUID_RE.test(installId)) throw new BadEvent('installId');
+  if (typeof day !== 'string' || !DAY_RE.test(day)) throw new BadEvent('day');
+  const dayMs = Date.parse(`${day}T00:00:00.000Z`);
+  if (!Number.isFinite(dayMs) || new Date(dayMs).toISOString().slice(0, 10) !== day
+      || dayMs < now - MAX_EVENT_AGE_MS || dayMs > now + MAX_CLOCK_SKEW_MS) {
+    throw new BadEvent('day out of range');
+  }
+  if (typeof appVersion !== 'string' || !STATS_VERSION_RE.test(appVersion)) throw new BadEvent('appVersion');
+  const windowsVersion = WINDOWS_VERSIONS.find((v) => v === windows);
+  if (!windowsVersion) throw new BadEvent('windows');
+  const built = buildProperties(item.event, properties);
+  if (!built || Object.keys(properties as object).length !== Object.keys(built.properties).length) throw new BadEvent('properties');
+  return {
+    day, event: built.event, installId, ts: day, appVersion, platform: 'win32', osRelease: windowsVersion,
+    properties: built.properties, propertiesJson: JSON.stringify(built.properties), id,
+  };
+}
+
+function validateOldEvent(item: Record<string, unknown>, now: number): EventRow {
   const { installId, event, ts, appVersion, platform, osRelease, properties } = item;
 
   if (typeof installId !== 'string' || !UUID_RE.test(installId)) throw new BadEvent('installId');
   if (typeof event !== 'string' || !EVENT_RE.test(event)) throw new BadEvent('event');
-  if (!KNOWN_EVENTS.has(event)) throw new BadEvent(`unknown event ${event}`);
+  if (!KNOWN_EVENTS.has(event)) throw new BadEvent('unknown event');
   if (typeof ts !== 'string' || !ISO_TS_RE.test(ts)) throw new BadEvent('ts');
   const tsMs = Date.parse(ts);
   if (!Number.isFinite(tsMs) || tsMs < Math.max(MIN_TS_MS, now - MAX_EVENT_AGE_MS) || tsMs > now + MAX_CLOCK_SKEW_MS) {
@@ -282,8 +325,8 @@ function validateEvent(item: unknown, now: number): EventRow {
   const keys = Object.keys(properties);
   if (keys.length > MAX_PROPERTY_KEYS) throw new BadEvent('too many properties');
   for (const key of keys) {
-    if (!PROPERTY_KEY_RE.test(key)) throw new BadEvent(`property key ${JSON.stringify(key.slice(0, 64))}`);
-    if (!isAllowedPropertyValue(properties[key])) throw new BadEvent(`property ${key}`);
+    if (!PROPERTY_KEY_RE.test(key)) throw new BadEvent('property key');
+    if (!isAllowedPropertyValue(properties[key])) throw new BadEvent('property value');
   }
   if (event === 'usage_snapshot' && Array.isArray(properties.connectedIntegrations)) {
     properties.connectedIntegrations = normalizeIntegrations(properties.connectedIntegrations, appVersion);
