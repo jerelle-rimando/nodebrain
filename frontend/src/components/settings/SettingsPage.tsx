@@ -78,8 +78,8 @@ export function SettingsPage() {
             <h3 className="text-xs font-semibold text-brain-text-dim uppercase tracking-wider">Data sharing</h3>
             <div className="rounded-xl border border-brain-border bg-brain-surface p-4 flex items-center justify-between gap-4">
               <div>
-                <p className="text-sm text-brain-text">Share anonymous usage data</p>
-                <p className="text-xs text-brain-text-dim mt-0.5">Includes feature usage, agents created and run, connected integrations, model provider type, error categories, and setup completion. Never your prompts, agent names, file paths, message contents, or credentials. Off by default.</p>
+                <p className="text-sm text-brain-text">Share anonymous statistics</p>
+                <p className="text-xs text-brain-text-dim mt-0.5">Roughly how many steps and spreadsheet rows you run, whether runs finish or fail, which features you use, and your NodeBrain and Windows versions. Never the websites you use, what you type, names, files, spreadsheet contents, pictures, or passwords. Off by default.</p>
                 {telemetryProblem && <p role="alert" className="text-xs text-red-400 mt-1">{telemetryProblem}</p>}
               </div>
               <button

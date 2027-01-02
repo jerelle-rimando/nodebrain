@@ -1008,17 +1008,18 @@
   <!-- ── Screen: Telemetry Consent ── -->
   <div id="screen-consent" class="screen">
     <div class="cs-container">
-      <h1 class="cs-heading">Data Sharing</h1>
+      <h1 class="cs-heading">Share anonymous statistics?</h1>
 
       <div class="cs-body">
-        <p>Help improve NodeBrain by sending anonymous data about features used, agents created and run, which integrations are connected, model provider type, error categories, and setup completion. Please note that this will not include personal data or any sensitive information, such as your prompts, agent names, file paths, message contents, or credentials. Nothing from your vault is ever sent.</p>
-        <p>Data sharing is off by default. NodeBrain works fully offline either way.</p>
-        <p>You can always change this in the Vault tab under Settings.</p>
+        <p>This helps us see which parts of NodeBrain work and which need fixing.</p>
+        <p><strong>What we'd receive:</strong> roughly how many steps your workflows have, whether runs finish or fail and the type of problem, roughly how many spreadsheet rows were done, which features you use, whether AI is turned on, and your NodeBrain and Windows versions. A random ID lets us count returning users. It isn't made from your name or your computer.</p>
+        <p><strong>What we never receive:</strong> the websites you use, what you type, field or workflow names, files or file names, spreadsheet contents, pictures, or passwords.</p>
+        <p>This is off unless you turn it on. You can change it any time in Settings.</p>
       </div>
 
       <div class="cs-actions">
-        <button class="cs-btn-secondary" onclick="setTelemetryConsent(false)">Don't Send</button>
-        <button class="cs-btn-primary" onclick="setTelemetryConsent(true)">Send Anonymous Statistics</button>
+        <button class="cs-btn-secondary" onclick="setTelemetryConsent(false)">Don't share</button>
+        <button class="cs-btn-primary" onclick="setTelemetryConsent(true)">Share anonymous statistics</button>
       </div>
     </div>
   </div>

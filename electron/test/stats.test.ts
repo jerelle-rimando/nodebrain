@@ -112,3 +112,11 @@ test('the app and the Worker have the same lists', () => {
   const read = (f: string) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\r\n/g, '\n');
   assert.equal(read('electron/statsSchema.ts'), read('telemetry-worker/src/statsSchema.ts'));
 });
+
+test('PRIVACY.md lists exactly the same events, fields and values', () => {
+  const text = fs.readFileSync(path.join(ROOT, 'PRIVACY.md'), 'utf8');
+  const listed = [...text.matchAll(/^\| `(\w+)` \| `(\w+)` \| (.+) \|\r?$/gm)]
+    .map(([, event, field, values]) => [event, field, ...[...values.matchAll(/`([^`]+)`/g)].map((m) => m[1])]);
+  const real = Object.entries(LISTS).flatMap(([event, fields]) => Object.entries(fields).map(([field, values]) => [event, field, ...values]));
+  assert.deepEqual(listed, real);
+});

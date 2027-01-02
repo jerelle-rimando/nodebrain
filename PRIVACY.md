@@ -23,81 +23,68 @@ The check includes a random ID that the updater creates on your computer. It is 
 
 ## Only if you opt in: anonymous usage statistics
 
-Usage statistics ("telemetry") are **off by default**. Nothing is sent unless you turn them on.
+Statistics are **off by default**. Nothing is recorded for them or sent unless you say yes in the setup wizard, in the one-time question, or in **Settings → Share anonymous statistics**.
 
-### Consent
-
-Telemetry is sent only after you grant consent, in the setup wizard, in **Settings → Share anonymous usage data**, or in the one-time question shown to people who installed NodeBrain before it had usage statistics. Until you choose, nothing is sent.
-
-Some events are recorded before the wizard's consent step: the first launch, the launch itself, the setup steps you reach, and any early setup failure. They are held in memory only. If you grant consent, they are queued. If you decline, or close the wizard without finishing, they are discarded.
+If you said yes in version 0.7.0 or earlier, NodeBrain asks you once more, because what is sent has changed. Nothing is sent until you answer. If you said no, you aren't asked again.
 
 ### What is sent
 
-Each event contains:
+- That NodeBrain was open that day, and whether AI is turned on
+- When a workflow is recorded: its number of steps as a range (such as 6–10), and whether it has file uploads, optional steps or dates
+- When a run starts and ends: whether you started it yourself, how it ended, whether it has file uploads, optional steps or dates, and if it failed, a reason from a fixed list (such as `element_not_found`)
+- For a spreadsheet: how it ended, whether the workflow has file uploads, optional steps or dates, and the number of rows in total, done, failed and unsure, as ranges, with failure reasons from the same list
+- When you use repair or Watch this run
+- With each of these: the date (not the time), the NodeBrain version, Windows 10, 11 or other, a random ID for the event, and a random install ID
 
-- **Event name**, for example `app_launched`, `task_completed`, `onboarding_step`
-- **Timestamp** of the event
-- **Anonymous install ID**: a random UUID generated on first launch. It is not derived from your hardware, account, or any personal information.
-- **App version**
-- **OS and OS release**, for example `win32` and `10.0.26200`
-- **Event properties**: counts, durations, true/false flags, and short category codes. Examples:
-  - task duration and number of tool calls
-  - number of agents, and number of runs in the last 7 days
-  - which built-in integrations you have connected (for example `telegram`, `github`). Any other integration, including custom MCP servers and credentials with a provider name you typed yourself, is sent only as the word `custom`, never by its name. API keys for model providers (OpenAI, Anthropic, and so on) are not counted as integrations and are left out of this list.
-  - model provider type (local or hosted)
-  - whether a task ran in Dry-Run or Approval Mode
-  - onboarding step reached, and days since install
-  - error categories, sent as reason codes and setup stage. Error messages are never sent.
+The install ID is created when you say yes. It isn't made from your name, account or hardware. It is deleted when you turn statistics off or reset all data.
+
+This is the full list of events and everything each one can say:
+
+| Event | Field | Possible values |
+|---|---|---|
+| `app_active` | `ai_on` | `yes`, `no` |
+| `workflow_recorded` | `steps` | `1-5`, `6-10`, `11-20`, `21-50`, `51+` |
+| `workflow_recorded` | `uploads` | `yes`, `no` |
+| `workflow_recorded` | `optional_steps` | `yes`, `no` |
+| `workflow_recorded` | `date_steps` | `yes`, `no` |
+| `run_started` | `kind` | `manual`, `other` |
+| `run_finished` | `kind` | `manual`, `other` |
+| `run_finished` | `result` | `finished`, `finished_with_skips`, `finished_with_fixes`, `failed`, `stopped` |
+| `run_finished` | `reason` | `browser_not_found`, `browser_did_not_open`, `site_unreachable`, `window_missing`, `element_not_found`, `element_ambiguous`, `action_failed`, `choice_not_found`, `value_not_kept`, `date_unreadable`, `file_problem`, `unexpected_file_dialog`, `site_showed_error`, `saved_value_unavailable`, `needs_person`, `window_closed`, `stopped_by_person`, `no_steps`, `internal_error`, `none` |
+| `run_finished` | `uploads` | `yes`, `no` |
+| `run_finished` | `optional_steps` | `yes`, `no` |
+| `run_finished` | `date_steps` | `yes`, `no` |
+| `spreadsheet_started` | `rows` | `1`, `2-10`, `11-50`, `51-200`, `201-1000`, `1001+` |
+| `spreadsheet_ended` | `result` | `finished`, `paused`, `stopped` |
+| `spreadsheet_ended` | `done` | `0`, `1`, `2-10`, `11-50`, `51-200`, `201-1000`, `1001+` |
+| `spreadsheet_ended` | `failed` | `0`, `1`, `2-10`, `11-50`, `51-200`, `201-1000`, `1001+` |
+| `spreadsheet_ended` | `unsure` | `0`, `1`, `2-10`, `11-50`, `51-200`, `201-1000`, `1001+` |
+| `spreadsheet_ended` | `uploads` | `yes`, `no` |
+| `spreadsheet_ended` | `optional_steps` | `yes`, `no` |
+| `spreadsheet_ended` | `date_steps` | `yes`, `no` |
+| `spreadsheet_failures` | `reason` | `browser_not_found`, `browser_did_not_open`, `site_unreachable`, `window_missing`, `element_not_found`, `element_ambiguous`, `action_failed`, `choice_not_found`, `value_not_kept`, `date_unreadable`, `file_problem`, `unexpected_file_dialog`, `site_showed_error`, `saved_value_unavailable`, `needs_person`, `window_closed`, `stopped_by_person`, `no_steps`, `internal_error`, `none` |
+| `spreadsheet_failures` | `rows` | `1`, `2-10`, `11-50`, `51-200`, `201-1000`, `1001+` |
+| `feature_used` | `feature` | `repair_by_pointing`, `repair_mark_optional`, `watch_run` |
 
 ### What is never sent
 
-- Prompts, task input, or task output
-- Agent names, descriptions, or system prompts
-- File paths
-- Message contents
-- API keys, tokens, or anything stored in the credential vault
-- Integration configuration
-- Workflow names, steps, or the websites they use
-- Spreadsheets, files, or the details you enter for a run
-- Agent memory, or the contents of the local database. Some of the counts above, such as the number of agents, are worked out from it on your computer.
-- Pictures of web pages saved by workflow runs
+Website addresses or names, field labels, anything you type, workflow names, file names or locations, spreadsheet contents, pictures, error messages, details of page elements, passwords, and anything about your agents or chats.
 
 ### How this is enforced
 
-All events pass through a scrubbing layer in the app before they are written to the queue:
+Every value is chosen from a fixed list built into NodeBrain. Counts are turned into ranges first. There is no field that can hold free text. NodeBrain checks each event again just before sending, and our server rejects anything not on the list.
 
-- Each event type has an allowlist of property keys. Keys not on the allowlist are dropped.
-- Keys such as `input`, `output`, `message`, `name`, `description`, `systemPrompt`, and `config` are blocked even if they are on an allowlist.
-- Only primitive values are kept: numbers, booleans, and short strings. The one exception is a single key that may hold a short list of short strings (connected built-in integration names, or `custom`).
-- Strings are dropped if they are longer than 100 characters or look like a file path, URL, email address, token, or opaque key.
-- Dropped keys are recorded in the local log file (`nodebrain-log.txt`), and are not sent.
+Versions 0.7.0 and earlier sent different statistics, described in the PRIVACY.md that came with them. While those versions are still in use, our server accepts those too.
 
-The receiving server repeats these shape and size checks and rejects anything outside them.
+### When and where
 
-### When it is sent
+Statistics wait in a file on your computer. They are sent about 1 minute after launch, every 30 minutes, and when you quit from the tray icon. If a send fails, NodeBrain tries again later. Your choice is checked before each send. They go over HTTPS to a server and database we control at Cloudflare, and aren't sold or shared. Cloudflare sees your IP address, as with any connection. We use it only to limit excessive requests, and don't store it in our database or request logs.
 
-Events are written to a queue file on disk (`telemetry-queue.jsonl` in the app data folder) and sent in batches:
-
-- about 1 minute after launch
-- then every 30 minutes while the app is running, including while it is in the system tray
-- once more when you choose **Quit** from the tray icon, for up to 2 seconds
-
-If a send fails, NodeBrain tries again later, waiting longer after each failure (up to about 6 hours). Events that have not been sent when the app closes stay on disk until the next launch. Consent is checked before each batch is sent, including the one at quit.
-
-### Where it goes
-
-Events go over HTTPS to a Cloudflare Worker and are stored in a Cloudflare D1 database. NodeBrain controls both. They are not shared with or sold to anyone else.
-
-Your IP address is visible to Cloudflare as part of any HTTPS request. The Worker uses it only for rate limiting and does not store it in the database.
+Statistics are kept for 12 months, then deleted. A cleanup runs every day.
 
 ### Turning it off
 
-Turn off **Settings → Share anonymous usage data**. Doing this:
-
-- stops all sending
-- deletes the local queue, including events that have not been sent yet
-
-Events that were already sent are not deleted from the server. **Settings → Reset all data** also deletes the queue and sets consent back to "not chosen".
+Turn off the switch in Settings. Sending stops, and unsent statistics and your install ID are deleted. Statistics already sent are kept until they are 12 months old, but can't be linked to you.
 
 ---
 
@@ -120,7 +107,7 @@ If you chose **Just record and replay** in the setup wizard, NodeBrain doesn't d
 
 ### AI providers
 
-If you add a hosted AI provider (OpenAI, Anthropic, Groq, Gemini, Mistral, Together, Fireworks, or a custom endpoint), NodeBrain sends it your API key and what it needs to answer:
+If you add a hosted AI provider (OpenAI, Anthropic, Groq, Gemini, Mistral, Together, Fireworks, or a custom endpoint), NodeBrain sends it your API key and what it needs to answer. A key you enter in the setup wizard is sent to its provider straight away, to check that it works.
 
 - **Agents** send their instructions, your messages and tasks, relevant agent memory, and the results of the tools they use. If an agent reads a file or spreadsheet, what it reads is sent too.
 - **Ask about this site** sends your question and the recent conversation, plus what NodeBrain knows about that site's workflows: the site's name and address, workflow names, steps, the names of the details they ask for, and when recent runs happened and how they ended. Steps can include fixed values you recorded, and a run's error message can quote text from the page or a choice that was made. Saved passwords and values marked secret are replaced with words such as "your saved password".
@@ -138,6 +125,10 @@ If you use Ollama on your computer, these prompts stay on your computer. Recordi
 ### MCP servers you add
 
 NodeBrain starts the MCP servers you add, or connects to them if you gave a web address, each time it launches. Agents send them the requests they make. A server can run on someone else's computer or make connections of its own, and NodeBrain doesn't control what it does with what it receives. Only add servers you trust.
+
+### Links
+
+Links in NodeBrain, such as the privacy policy or a service's page for making a token, open in your own browser when you click them.
 
 ### A custom backend
 
