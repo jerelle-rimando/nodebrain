@@ -40,6 +40,12 @@ export interface TelemetryTransportConfig {
 export interface TelemetrySenderOptions {
   queuePath: string;
   isConsentGranted: () => boolean;
+  // Runs at the start of every flush, before the queue is read.
+  beforeFlush?: () => void;
+  // Makes a queue line again from the fixed lists (statsEvents.ts), or null
+  // when it can't be: then it's removed from the queue and never sent. Only
+  // what this returns goes out, never the line as it was on disk.
+  rebuild: (line: string) => string | null;
   log: (msg: string) => void;
   // Shipped defaults (electron/telemetry-config.json, copied to resources/).
   bundledConfigPath: string;
@@ -159,27 +165,6 @@ function removeQueueLines(queuePath: string, lines: string[], log: (msg: string)
   }
 }
 
-// Cheap structural check before sending. The Worker validates the same shape
-// and rejects the whole batch on a bad line, so a corrupt line (e.g. a write
-// torn by a crash) is dropped here instead of poisoning every batch after it.
-function isSendableLine(line: string): boolean {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
-  const e = parsed as Record<string, unknown>;
-  return typeof e.installId === 'string'
-    && typeof e.event === 'string'
-    && typeof e.ts === 'string'
-    && typeof e.appVersion === 'string'
-    && typeof e.platform === 'string'
-    && typeof e.osRelease === 'string'
-    && !!e.properties && typeof e.properties === 'object' && !Array.isArray(e.properties);
-}
-
 // ── Sending ──────────────────────────────────────────────────────────────────
 type SendResult =
   | { kind: 'ok'; rejectedCount: number; detail: string } // stored; rejectedCount invalid events dropped server-side
@@ -196,7 +181,7 @@ async function postBatch(
     res = await fetch(config.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [AUTH_HEADER]: config.key },
-      // The queue lines are already the JSON envelopes — send them verbatim.
+      // Lines rebuilt from the fixed lists (opts.rebuild).
       body: `[${lines.join(',')}]`,
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     });
@@ -289,6 +274,7 @@ export function startTelemetrySender(opts: TelemetrySenderOptions): TelemetrySen
     const config = resolveTelemetryTransportConfig(opts);
     if (!config) return { ok: true };
 
+    opts.beforeFlush?.();
     let lines = readQueueLines(queuePath);
     if (lines.length === 0) return { ok: true };
 
@@ -299,22 +285,23 @@ export function startTelemetrySender(opts: TelemetrySenderOptions): TelemetrySen
       log(`[TELEMETRY] backlog over ${TELEMETRY_MAX_EVENTS_PER_FLUSH} events — dropped ${overflow.length} oldest`);
     }
 
-    const unsendable = lines.filter((line) => !isSendableLine(line));
+    const rebuilt = lines.map((line) => ({ line, out: opts.rebuild(line) }));
+    const unsendable = rebuilt.filter((e) => e.out === null).map((e) => e.line);
     if (unsendable.length > 0) {
       removeQueueLines(queuePath, unsendable, log);
-      lines = lines.filter(isSendableLine);
-      log(`[TELEMETRY] dropped ${unsendable.length} malformed queue line(s)`);
+      log(`[TELEMETRY] dropped ${unsendable.length} queue line(s) that aren't on the lists`);
     }
+    const events = rebuilt.filter((e): e is { line: string; out: string } => e.out !== null);
 
     let sent = 0;
     let offset = 0;
-    while (offset < lines.length) {
+    while (offset < events.length) {
       // Re-checked per batch: consent can be withdrawn mid-flush, and main
       // clears the queue file when it is.
       if (stopped || !isConsentGranted()) return { ok: true };
 
-      let batch = lines.slice(offset, offset + TELEMETRY_BATCH_SIZE);
-      let result = await postBatch(config, batch, abort.signal);
+      let batch = events.slice(offset, offset + TELEMETRY_BATCH_SIZE);
+      let result = await postBatch(config, batch.map((e) => e.out), abort.signal);
 
       // A 400 naming one bad event: drop just that line and resend the rest,
       // so one bad line can't take 99 good ones down with it. Each pass
@@ -323,9 +310,9 @@ export function startTelemetrySender(opts: TelemetrySenderOptions): TelemetrySen
         if (stopped || !isConsentGranted()) return { ok: true };
         const badIndex = result.badIndex;
         log(`[TELEMETRY] endpoint rejected one event (${result.detail}) — dropping it`);
-        removeQueueLines(queuePath, [batch[badIndex]], log);
+        removeQueueLines(queuePath, [batch[badIndex].line], log);
         batch = batch.filter((_, i) => i !== badIndex);
-        result = await postBatch(config, batch, abort.signal);
+        result = await postBatch(config, batch.map((e) => e.out), abort.signal);
       }
 
       if (result.kind === 'retry') {
@@ -345,7 +332,7 @@ export function startTelemetrySender(opts: TelemetrySenderOptions): TelemetrySen
         }
       }
       if (!isConsentGranted()) return { ok: true }; // withdrawn while in flight: main already cleared the file
-      removeQueueLines(queuePath, batch, log);
+      removeQueueLines(queuePath, batch.map((e) => e.line), log);
       offset += TELEMETRY_BATCH_SIZE;
     }
 

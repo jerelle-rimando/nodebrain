@@ -27,6 +27,11 @@ export function minutesSinceInstall(): number | undefined {
   return Math.floor((Date.now() - FIRST_LAUNCH_AT_MS) / 60000);
 }
 
+// The workflow statistics (telemetry/workflowStats.ts). Same path for now.
+export function sendStats(event: string, properties: object): void {
+  telemetry(event, { ...properties });
+}
+
 // Fire-and-forget: call sites never await this and it never rejects/throws.
 export function telemetry(event: string, properties: Record<string, unknown> = {}): void {
   if (!TELEMETRY_PORT || !Number.isFinite(TELEMETRY_PORT)) return;

@@ -10,6 +10,7 @@ import * as os from 'os';
 import { autoUpdater } from 'electron-updater';
 import extractZip from 'extract-zip';
 import { startTelemetrySender, TelemetrySender, TELEMETRY_CONFIG_FILE_NAME } from './telemetrySender';
+import { buildLine, rebuildLine } from './statsEvents';
 import { resolveVaultSecret, CREDENTIAL_MANAGER_HELP, KeytarLike, ProbeResult } from './vaultKey';
 import { filtersForAccept } from './uploadFilters';
 import { proxyApiRequest } from './apiProxy';
@@ -370,10 +371,10 @@ function trimTelemetryQueueIfNeeded(queuePath: string): void {
   }
 }
 
-function appendTelemetryEvent(event: Record<string, unknown>): void {
+function appendTelemetryLine(line: string): void {
   const queuePath = getTelemetryQueuePath();
   try {
-    fs.appendFileSync(queuePath, JSON.stringify(event) + '\n');
+    fs.appendFileSync(queuePath, line + '\n');
   } catch (err) {
     log(`[TELEMETRY] failed to append event (dropped): ${err}`);
     return;
@@ -521,13 +522,10 @@ function processTelemetryEvent(eventName: unknown, properties: unknown): void {
     if (!telemetry || telemetry.consent !== 'granted') return;
     if (typeof eventName !== 'string' || !eventName) return;
 
-    const props = (properties && typeof properties === 'object') ? properties as Record<string, unknown> : {};
-    const { allowed, dropped } = scrubTelemetryPayload(eventName, props);
-    if (dropped.length > 0) {
-      log(`[TELEMETRY] dropped unrecognized/unsafe keys for "${eventName}": ${dropped.join(', ')}`);
-    }
-
-    appendTelemetryEvent(buildTelemetryEnvelope(telemetry.installId, eventName, allowed));
+    const line = buildLine(eventName, properties, {
+      installId: telemetry.installId, appVersion: app.getVersion(), osRelease: os.release(), now: new Date(),
+    });
+    if (line) appendTelemetryLine(line);
   } catch (err) {
     // Never throw — telemetry failures must not affect the app.
     log(`[TELEMETRY] processTelemetryEvent failed (dropped): ${err}`);
@@ -724,6 +722,7 @@ function startTelemetryTransport(): void {
         const telemetry = store.get('telemetry') as TelemetryConsentState | undefined;
         return telemetry?.consent === 'granted';
       },
+      rebuild: (line) => rebuildLine(line, (store.get('telemetry') as TelemetryConsentState | undefined)?.installId ?? '', new Date()),
       log,
       bundledConfigPath: app.isPackaged
         ? path.join(process.resourcesPath, TELEMETRY_CONFIG_FILE_NAME)

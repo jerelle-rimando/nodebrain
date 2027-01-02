@@ -5,6 +5,7 @@ import {
 } from '../recorder/recordingSession';
 import { BrowserNotFoundError } from '../recorder/browserLauncher';
 import type { SaveRecordingRequest } from '../../shared-types';
+import { workflowRecorded } from '../telemetry/workflowStats';
 
 // Workflow recorder. Starting a recording opens a browser window at the
 // given address; the person does the task there and presses Done on the
@@ -99,7 +100,9 @@ router.post('/:id/save', async (req: Request, res: Response) => {
     return;
   }
   try {
-    res.json({ success: true, data: await saveRecording(req.params.id, parsed.data) });
+    const saved = await saveRecording(req.params.id, parsed.data);
+    workflowRecorded(saved.result?.version.id);
+    res.json({ success: true, data: saved });
   } catch (err) {
     sendError(res, err, "The workflow couldn't be saved.");
   }

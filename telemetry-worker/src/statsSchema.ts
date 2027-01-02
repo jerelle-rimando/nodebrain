@@ -46,6 +46,11 @@ export const STATS_EVENTS = {
 } as const satisfies Record<string, Record<string, readonly string[]>>;
 
 export type StatsEventName = keyof typeof STATS_EVENTS;
+export type FailureReason = (typeof FAILURE_REASONS)[number];
+// What an event must be given: the compiler takes only values on its lists.
+export type StatsProperties<E extends StatsEventName> = {
+  [F in keyof (typeof STATS_EVENTS)[E]]: (typeof STATS_EVENTS)[E][F] extends readonly (infer V)[] ? V : never;
+};
 
 // Sent with every event, next to its own fields.
 export const WINDOWS_VERSIONS = ['10', '11', 'other'] as const;

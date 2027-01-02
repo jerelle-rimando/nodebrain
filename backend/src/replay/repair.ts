@@ -22,6 +22,7 @@ import { siteKeyToFolderName } from '../recorder/siteIdentity';
 import { claimSiteBrowser, releaseSiteBrowser, siteBrowserHolder } from '../browser/siteBrowserLock';
 import { buildPhases } from '../workflows/runPlan';
 import { findElement } from './elementFinder';
+import { featureUsed } from '../telemetry/workflowStats';
 import {
   getRepairHold, isRunActive, markRunBrowserShown, isMissError, isActionError, classifySkips, onDifferentPage,
   describeStepTarget, verbFor, picksOption, locatorRoleName, type RepairHold,
@@ -253,6 +254,7 @@ export function markOptional(runId: string): void {
     throw new RepairError('NodeBrain couldn’t save that. Nothing was changed.');
   }
   console.log(`[repair] workflow ${run.workflowId}: step ${stepKey} marked optional as version ${version.number} (from run ${runId})`);
+  featureUsed('repair_mark_optional');
   hold?.resume(getStepsByVersion(version.id), { then: 'skip' });
 }
 
@@ -448,6 +450,7 @@ function saveRepair(workflowId: string, versionId: string, step: WorkflowStep, r
     console.error('[repair] could not save:', err instanceof Error ? err.message : err);
     throw new RepairError('NodeBrain couldn’t save that. Nothing was changed. Try pointing at it again.');
   }
+  featureUsed('repair_by_pointing');
   const steps = getStepsByVersion(version.id);
   if (!elsewhere) {
     console.log(`[repair] workflow ${workflowId}: step ${stepKey} repaired as version ${version.number} (from run ${runId})`);

@@ -32,6 +32,7 @@ import { onAnotherPageFor, pathOf, type PlaceNow } from './pagePath';
 import { checkPickedFile, describeFileProblem } from './uploadFiles';
 import { forgetPickedFile, peekPickedFile, takePickedFile } from './pickedFiles';
 import { workflowTitle } from '../workflows/taskName';
+import { runEnded, runStarted, type FailureReason } from '../telemetry/workflowStats';
 
 // Replays a saved workflow in the person's browser, step by step, with no
 // model in the loop. Each step's element is found by its saved locator, else
@@ -373,12 +374,13 @@ export function startRun(
   const entry: ActiveRun = { runId: run.id, siteKey: site.siteKey, controller: new AbortController() };
   active.set(run.id, entry);
   replayEvents.emit('run:started', run);
+  runStarted(run);
 
   const replay = new Replay(run, workflow, site, fields, { ...inputs }, entry, files);
   void replay.execute()
     .catch((err) => {
       console.error('[replay] run crashed:', replay.redact(err instanceof Error ? err.message : String(err)));
-      replay.finish('failed', { error: 'Something went wrong inside NodeBrain while running this workflow.' });
+      replay.finish('failed', { reason: 'internal_error', error: 'Something went wrong inside NodeBrain while running this workflow.' });
     })
     .finally(async () => {
       await replay.endCursor().catch(() => {});
@@ -474,7 +476,8 @@ type StepOutcome =
   // so nothing was done to the page and the person can point at it instead.
   // actionFailed: it was found, but clicking or typing into it failed. The
   // person can do it by hand from the held window, or point at another one.
-  | { ok: false; status: WorkflowRunStatus; error: string; repairable?: boolean; actionFailed?: boolean };
+  // reason: the category for anonymous statistics (telemetry/workflowStats.ts).
+  | { ok: false; status: WorkflowRunStatus; reason: FailureReason; error: string; repairable?: boolean; actionFailed?: boolean };
 
 interface ResolvedValue { value?: string; recordedValue?: string; shownOnPage: boolean }
 
@@ -591,7 +594,7 @@ class Replay {
     return out;
   }
 
-  finish(status: WorkflowRunStatus, details: { error?: string; failedStepKey?: string } = {}): void {
+  finish(status: WorkflowRunStatus, details: { reason: FailureReason; error?: string; failedStepKey?: string }): void {
     if (this.done) return;
     this.done = true;
     updateRunStatus(this.run.id, status, {
@@ -607,6 +610,7 @@ class Replay {
     replayEvents.emit('run:finished', finished && {
       ...finished, browserShown: !!this.entry.shown, dataProblem: this.dataProblem && status !== 'cancelled',
     });
+    runEnded(this.run, status, details.reason, this.steps);
   }
 
   // The step's value comes from the run's inputs (the form, or a batch's row).
@@ -615,9 +619,9 @@ class Replay {
   }
 
   // A stop over the run's value, not the page (see dataProblem).
-  private dataStop(step: WorkflowStep, started: number, error: string, fromRow = this.fromRow(step)): Promise<StepOutcome> {
+  private dataStop(step: WorkflowStep, started: number, reason: FailureReason, error: string, fromRow = this.fromRow(step)): Promise<StepOutcome> {
     if (fromRow) this.dataProblem = true;
-    return this.stop(step, started, 'needs_attention', error, true);
+    return this.stop(step, started, reason, 'needs_attention', error, true);
   }
 
   // Batch runs only: the picture of how far the run has got, every few
@@ -673,7 +677,7 @@ class Replay {
   async execute(): Promise<void> {
     updateRunStatus(this.run.id, 'running');
     if (this.steps.length === 0) {
-      this.finish('failed', { error: 'This workflow has no steps.' });
+      this.finish('failed', { reason: 'no_steps', error: 'This workflow has no steps.' });
       return;
     }
     const profileDir = this.site.profileDir
@@ -682,13 +686,14 @@ class Replay {
       this.entry.launched = await launchBrowser(profileDir, this.site.startUrl, { background: true });
     } catch (err) {
       this.finish('failed', {
+        reason: err instanceof BrowserNotFoundError ? 'browser_not_found' : 'browser_did_not_open',
         error: err instanceof BrowserNotFoundError
           ? 'Running a workflow needs Google Chrome or Microsoft Edge, and neither was found on this computer.'
           : "The browser didn't open. If a window for this site is already open, close it and try again.",
       });
       return;
     }
-    if (this.signal.aborted) { this.finish('cancelled', { error: 'You stopped the run.' }); return; }
+    if (this.signal.aborted) { this.finish('cancelled', { reason: 'stopped_by_person', error: 'You stopped the run.' }); return; }
 
     const { browser, context } = this.entry.launched;
     this.context = context;
@@ -718,7 +723,7 @@ class Replay {
 
     let blocks = signInBlocks(this.steps);
     for (let i = 0; i < this.steps.length; i++) {
-      if (this.signal.aborted) { this.finish('cancelled', { error: 'You stopped the run.' }); return; }
+      if (this.signal.aborted) { this.finish('cancelled', { reason: 'stopped_by_person', error: 'You stopped the run.' }); return; }
       const block = blocks.find((b) => b.start === i);
       if (block && (await this.alreadySignedIn(this.steps[block.anchor]))) {
         this.typeahead = undefined;
@@ -765,7 +770,7 @@ class Replay {
             if (answer !== 'done') {
               // Closing the window isn't "You stopped the run".
               const end = this.browserGone ? this.stopped(step, started) : await this.endAtPause(step, started, answer);
-              if (!end.ok) this.finish(end.status, { error: end.error, failedStepKey: end.status === 'needs_attention' ? step.stepKey : undefined });
+              if (!end.ok) this.finish(end.status, { reason: end.reason, error: end.error, failedStepKey: end.status === 'needs_attention' ? step.stepKey : undefined });
               return;
             }
             this.record(step, 'ok', started, { resolvedBy: 'human', error: BY_HAND_TEXT });
@@ -775,7 +780,7 @@ class Replay {
           i--;
           continue;
         }
-        this.finish(outcome.status, { error: outcome.error, failedStepKey: step.stepKey });
+        this.finish(outcome.status, { reason: outcome.reason, error: outcome.error, failedStepKey: step.stepKey });
         return;
       }
     }
@@ -791,7 +796,7 @@ class Replay {
     if (lastDialog && lastStep.action !== 'upload' && !this.closedOrStopped()) {
       this.fileDialogStep = undefined;
       this.record(lastStep, 'failed', Date.now(), { error: UNEXPECTED_FILE_DIALOG_TEXT });
-      this.finish('needs_attention', { error: UNEXPECTED_FILE_DIALOG_TEXT, failedStepKey: lastStep.stepKey });
+      this.finish('needs_attention', { reason: 'unexpected_file_dialog', error: UNEXPECTED_FILE_DIALOG_TEXT, failedStepKey: lastStep.stepKey });
       return;
     }
     // An error message that came up after the last step (a submit the site
@@ -808,7 +813,7 @@ class Replay {
         if (watch.fromRow) this.dataProblem = true;
         const picture = await this.finalPicture(watched);
         this.record(lastStep, 'failed', Date.now(), { error, screenshotPath: picture });
-        this.finish('needs_attention', { error, failedStepKey: lastStep.stepKey });
+        this.finish('needs_attention', { reason: 'site_showed_error', error, failedStepKey: lastStep.stepKey });
         return;
       }
     }
@@ -820,7 +825,7 @@ class Replay {
     const { left, fixed } = classifySkips(getRunSteps(this.run.id), this.steps);
     if (left.length) console.log(`[replay] ${this.run.id}: finished with ${left.length} step(s) left out: ${left.join(', ')}`);
     if (fixed.length) console.log(`[replay] ${this.run.id}: finished with ${fixed.length} step(s) fixed by the person: ${fixed.join(', ')}`);
-    this.finish(left.length ? 'completed_with_skips' : fixed.length ? 'completed_with_fixes' : 'completed');
+    this.finish(left.length ? 'completed_with_skips' : fixed.length ? 'completed_with_fixes' : 'completed', { reason: 'none' });
   }
 
   private async settleAfterLastStep(page: Page): Promise<void> {
@@ -985,7 +990,7 @@ class Replay {
     this.typeahead = undefined;
     const page = await this.pageFor(step);
     if (!page) {
-      return this.stop(step, started, 'needs_attention',
+      return this.stop(step, started, 'window_missing', 'needs_attention',
         `The window this step happens in (${step.pageAlias === 'page' ? 'the main window' : 'a pop-up'}) isn't open.`);
     }
 
@@ -997,7 +1002,7 @@ class Replay {
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: NAVIGATE_TIMEOUT_MS });
       } catch (err) {
         if (this.closedOrStopped()) return this.stopped(step, started);
-        return this.stop(step, started, 'failed', `Couldn't open ${hostOf(url)}. The site may be down or very slow right now.`);
+        return this.stop(step, started, 'site_unreachable', 'failed', `Couldn't open ${hostOf(url)}. The site may be down or very slow right now.`);
       }
       this.record(step, 'ok', started);
       return { ok: true };
@@ -1030,7 +1035,7 @@ class Replay {
         const check = checkPickedFile(file.path);
         if (!check.ok) {
           this.dataProblem = true;
-          return this.stop(step, started, 'needs_attention', describeFileProblem(check.reason, file.name, this.fieldLabel(step)));
+          return this.stop(step, started, 'file_problem', 'needs_attention', describeFileProblem(check.reason, file.name, this.fieldLabel(step)));
         }
       }
     }
@@ -1042,7 +1047,7 @@ class Replay {
       // The vault couldn't decrypt it: the vault key changed since it was saved.
       resolved = { error: "A saved value for this step can't be unlocked, probably because NodeBrain's vault key changed since it was recorded. Record the workflow again." };
     }
-    if ('error' in resolved) return this.stop(step, started, 'failed', resolved.error);
+    if ('error' in resolved) return this.stop(step, started, 'saved_value_unavailable', 'failed', resolved.error);
     if (step.valueSource === 'credential') this.credentialFilled = true;
     // The typing of a typeahead pick (reviewDraft.ts typeaheadPairs): the
     // value is the choice. For the recorded choice, the search text typed
@@ -1063,7 +1068,7 @@ class Replay {
       if (!dated.ok) {
         const where = this.describeTarget(step, undefined);
         if (this.fromRow(step)) this.dataProblem = true;
-        return this.stop(step, started, 'needs_attention', resolved.shownOnPage
+        return this.stop(step, started, 'date_unreadable', 'needs_attention', resolved.shownOnPage
           ? `The date you gave for ${where} isn't one NodeBrain can read. Write it like 2001-03-15.`
           : `${dated.why} It's for ${where}.`);
       }
@@ -1078,11 +1083,11 @@ class Replay {
     // A key press with no element: sent to the page.
     if (step.action === 'press' && !step.locator && !step.fingerprint.role) {
       const late = await this.lateErrors(page, step);
-      if (late) return this.stop(step, started, 'needs_attention', late, true);
+      if (late) return this.stop(step, started, 'site_showed_error', 'needs_attention', late, true);
       const errorsBefore = await readPageErrors(page);
       await page.keyboard.press(keyCombo(step)).catch(() => {});
       const appeared = await this.errorsAfter(page, step, errorsBefore, `pressed ${keyCombo(step)}`);
-      if (appeared) return this.stop(step, started, 'needs_attention', appeared, true);
+      if (appeared) return this.stop(step, started, 'site_showed_error', 'needs_attention', appeared, true);
       const opened = await this.unexpectedFileDialog(step, started);
       if (opened) return opened;
       this.record(step, 'ok', started);
@@ -1149,13 +1154,14 @@ class Replay {
         && (await this.choiceCount(page, step, resolved.recordedValue)) > 0) {
       const label = this.fieldLabel(step);
       const asked = resolved.shownOnPage ? 'The value in the sheet' : `"${resolved.value}"`;
-      return this.dataStop(step, started, `${asked} isn't one of the choices for "${label}" on the site. Check how it's written in the sheet.`);
+      return this.dataStop(step, started, 'choice_not_found', `${asked} isn't one of the choices for "${label}" on the site. Check how it's written in the sheet.`);
     }
     if (!found.found) {
       const inList = opener && list.openNow !== undefined
         ? { opener: this.describeTarget(opener.step, opener.value), reopened: list.reopened, now: list.openNow }
         : undefined;
-      const missed = await this.stop(step, started, 'needs_attention', await this.missMessage(page, step, what, found.ambiguous ?? false, inList), true);
+      const reason = found.ambiguous ? 'element_ambiguous' : inList?.now === 'open' ? 'choice_not_found' : 'element_not_found';
+      const missed = await this.stop(step, started, reason, 'needs_attention', await this.missMessage(page, step, what, found.ambiguous ?? false, inList), true);
       return { ...missed, repairable: true } as StepOutcome;
     }
     if (list.reopened) {
@@ -1168,7 +1174,7 @@ class Replay {
     // Nothing has been done at this step yet.
     const late = await this.lateErrors(page, step);
     if (this.closedOrStopped()) return this.stopped(step, started);
-    if (late) return this.stop(step, started, 'needs_attention', late, true);
+    if (late) return this.stop(step, started, 'site_showed_error', 'needs_attention', late, true);
 
     if (step.requiresConfirmation) {
       const outcome = await this.pause(step, page,
@@ -1193,7 +1199,7 @@ class Replay {
       // gone. So the list is checked before: what's highlighted is what the
       // key will send.
       if (navigates && list.active !== null && !offers(list.active, pick.intended)) {
-        return this.dataStop(step, started, pickMismatchBefore(pick, list.active, String(step.args.key ?? 'the key')), pick.fromRow);
+        return this.dataStop(step, started, 'value_not_kept', pickMismatchBefore(pick, list.active, String(step.args.key ?? 'the key')), pick.fromRow);
       }
     }
     // The clicked option's own words and attributes, read while it's there:
@@ -1212,19 +1218,19 @@ class Replay {
     if (this.closedOrStopped()) return this.stopped(step, started);
     try {
       const problem = await this.perform(page, found.locator, step, resolved.value, what);
-      if (problem) return this.missingChoice ? this.dataStop(step, started, problem) : this.stop(step, started, 'needs_attention', problem, true);
+      if (problem) return this.missingChoice ? this.dataStop(step, started, problem.reason, problem.text) : this.stop(step, started, problem.reason, 'needs_attention', problem.text, true);
       if (step.action === 'fill' && (step.args.date as { calendar?: unknown } | undefined)?.calendar === true) {
         await this.closeCalendar(found.locator, step);
       }
       if (step.action === 'fill') {
         const wrong = await this.checkFill(found.locator, step, resolved, what);
         if (this.closedOrStopped()) return this.stopped(step, started);
-        if (wrong) return this.dataStop(step, started, wrong);
+        if (wrong) return this.dataStop(step, started, 'value_not_kept', wrong);
       }
     } catch (err) {
       if (this.closedOrStopped()) return this.stopped(step, started);
       const msg = err instanceof Error ? err.message : String(err);
-      const failed = await this.stop(step, started, 'needs_attention', `Found ${what}, but couldn't ${verbFor(step)} it: ${actionProblem(msg)}.`, true, msg);
+      const failed = await this.stop(step, started, 'action_failed', 'needs_attention', `Found ${what}, but couldn't ${verbFor(step)} it: ${actionProblem(msg)}.`, true, msg);
       return { ...failed, actionFailed: true } as StepOutcome;
     }
 
@@ -1249,7 +1255,7 @@ class Replay {
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (!back.ok) {
         console.log(`[replay] ${this.run.id} ${step.stepKey}: typeahead pick didn't take`);
-        return this.dataStop(step, started, pickMismatchAfter(pick, back.shown), pick.fromRow);
+        return this.dataStop(step, started, 'value_not_kept', pickMismatchAfter(pick, back.shown), pick.fromRow);
       }
     }
     await this.trackTypeahead(step, found.locator, resolved, pick !== undefined);
@@ -1262,7 +1268,7 @@ class Replay {
     if (step.action !== 'hover') {
       const appeared = await this.errorsAfter(page, step, errorsBefore, didPhrase(step, what));
       if (this.closedOrStopped()) return this.stopped(step, started);
-      if (appeared) return this.dataStop(step, started, appeared);
+      if (appeared) return this.dataStop(step, started, 'site_showed_error', appeared);
     }
     const opened = await this.unexpectedFileDialog(step, started);
     if (opened) return opened;
@@ -1307,7 +1313,7 @@ class Replay {
     const listWhat = !box ? 'the list' : / list$/.test(box.what) ? box.what : `the list under ${box.what}`;
     const late = await this.lateErrors(page, step);
     if (this.closedOrStopped()) return this.stopped(step, started);
-    if (late) return this.stop(step, started, 'needs_attention', late, true);
+    if (late) return this.stop(step, started, 'site_showed_error', 'needs_attention', late, true);
 
     const options = page.getByRole('option');
     const want = normChoice(wanted);
@@ -1335,7 +1341,7 @@ class Replay {
         ? `${asked} matches ${hits.length} choices in ${listWhat}: ${listed(hits)}. The run stopped here rather than pick one. Give the choice as the list shows it.`
         : `${asked} isn't one of the choices in ${listWhat}. ${texts.length ? `It offered ${listed(texts.map((_, i) => i))}.` : 'It offered nothing.'} The run stopped here rather than guess.`;
       console.log(`[replay] ${this.run.id} ${step.stepKey}: typeahead pick found ${hits.length} matching choices of ${texts.length}`);
-      return this.dataStop(step, started, error, this.fromRow(step) || !!box?.fromRow);
+      return this.dataStop(step, started, 'choice_not_found', error, this.fromRow(step) || !!box?.fromRow);
     }
     const option = options.nth(hits[0]);
     const chosen = texts[hits[0]];
@@ -1351,7 +1357,7 @@ class Replay {
       const msg = err instanceof Error ? err.message : String(err);
       // Not held for a fix: a typeahead pick is checked by reading the box
       // back, which a pick made by hand would skip (see the note above).
-      return this.stop(step, started, 'needs_attention', `Found the choice in ${listWhat}, but couldn't click it: ${actionProblem(msg)}.`, true, msg);
+      return this.stop(step, started, 'action_failed', 'needs_attention', `Found the choice in ${listWhat}, but couldn't click it: ${actionProblem(msg)}.`, true, msg);
     }
     this.typeahead = undefined;
     if (box) {
@@ -1363,12 +1369,12 @@ class Replay {
       if (this.closedOrStopped()) return this.stopped(step, started);
       if (!back.ok) {
         const pick: Pick = { kind: 'option', field: box.el, fieldWhat: box.what, intended: chosen, secret, fromRow: this.fromRow(step) || box.fromRow };
-        return this.dataStop(step, started, pickMismatchAfter(pick, back.shown), pick.fromRow);
+        return this.dataStop(step, started, 'value_not_kept', pickMismatchAfter(pick, back.shown), pick.fromRow);
       }
     }
     const appeared = await this.errorsAfter(page, step, errorsBefore, `picked ${secret ? 'the choice' : `"${chosen}"`} in ${listWhat}`);
     if (this.closedOrStopped()) return this.stopped(step, started);
-    if (appeared) return this.dataStop(step, started, appeared, this.fromRow(step) || !!box?.fromRow);
+    if (appeared) return this.dataStop(step, started, 'site_showed_error', appeared, this.fromRow(step) || !!box?.fromRow);
     const opened = await this.unexpectedFileDialog(step, started);
     if (opened) return opened;
     this.record(step, 'ok', started);
@@ -1493,7 +1499,7 @@ class Replay {
 
   // Returns a plain-words problem when the step can't be done as recorded,
   // without trying something else instead.
-  private async perform(page: Page, el: Locator, step: WorkflowStep, value: string | undefined, what: string): Promise<string | undefined> {
+  private async perform(page: Page, el: Locator, step: WorkflowStep, value: string | undefined, what: string): Promise<{ reason: FailureReason; text: string } | undefined> {
     const timeout = ACTION_TIMEOUT_MS;
     switch (step.action) {
       case 'click': {
@@ -1552,7 +1558,7 @@ class Replay {
         const missing = wanted.filter((w) => !options.some((o) => (byLabel ? o.label === w.trim() : o.value === w)));
         if (missing.length) {
           this.missingChoice = this.fromRow(step);
-          return `${capitalise(what)} has no choice called "${missing.join('", "')}".`;
+          return { reason: 'choice_not_found', text: `${capitalise(what)} has no choice called "${missing.join('", "')}".` };
         }
         await el.selectOption(byLabel ? wanted.map((label) => ({ label: label.trim() })) : wanted, { timeout });
         return undefined;
@@ -1563,10 +1569,10 @@ class Replay {
           await this.attachFile(page, el, step, file.path);
           return undefined;
         }
-        return "This step attaches a file, and NodeBrain can't choose files on its own yet.";
+        return { reason: 'file_problem', text: "This step attaches a file, and NodeBrain can't choose files on its own yet." };
       }
       default:
-        return `NodeBrain doesn't know how to replay a "${step.action}" step yet.`;
+        return { reason: 'action_failed', text: `NodeBrain doesn't know how to replay a "${step.action}" step yet.` };
     }
   }
 
@@ -1627,11 +1633,11 @@ class Replay {
 
   private async endAtPause(step: WorkflowStep, started: number, outcome: 'stopped' | 'unattended'): Promise<StepOutcome> {
     if (outcome === 'unattended') {
-      return this.stop(step, started, 'needs_attention',
+      return this.stop(step, started, 'needs_person', 'needs_attention',
         'This step needs a person (to type a code or check the page), but the workflow ran on its own. Start it yourself and stay nearby.');
     }
     this.record(step, 'skipped', started, { error: 'You stopped the run here.' });
-    return { ok: false, status: 'cancelled', error: 'You stopped the run.' };
+    return { ok: false, status: 'cancelled', reason: this.browserGone && !this.signal.aborted ? 'window_closed' : 'stopped_by_person', error: 'You stopped the run.' };
   }
 
   private closedOrStopped(): boolean {
@@ -1641,7 +1647,7 @@ class Replay {
   private stopped(step: WorkflowStep, started: number): StepOutcome {
     const error = this.signal.aborted ? 'You stopped the run.' : 'The browser window was closed before the workflow finished.';
     this.record(step, 'failed', started, { error });
-    return { ok: false, status: 'cancelled', error };
+    return { ok: false, status: 'cancelled', reason: this.signal.aborted ? 'stopped_by_person' : 'window_closed', error };
   }
 
   // `raw` is Playwright's own message, kept on the step row (never shown) so
@@ -1763,11 +1769,11 @@ class Replay {
     const error = late
       ? "The step before this one opened a window for choosing a file, which NodeBrain didn't expect there. Fix that step, or attach the file yourself."
       : UNEXPECTED_FILE_DIALOG_TEXT;
-    const failed = await this.stop(step, started, 'needs_attention', error, true);
+    const failed = await this.stop(step, started, 'unexpected_file_dialog', 'needs_attention', error, true);
     return { ...failed, actionFailed: true } as StepOutcome;
   }
 
-  private async stop(step: WorkflowStep, started: number, status: WorkflowRunStatus, error: string, screenshot = false,
+  private async stop(step: WorkflowStep, started: number, reason: FailureReason, status: WorkflowRunStatus, error: string, screenshot = false,
                      raw?: string): Promise<StepOutcome> {
     let screenshotPath: string | undefined;
     if (screenshot) screenshotPath = await this.screenshot(step) ?? await this.failurePicture(step);
@@ -1775,7 +1781,7 @@ class Replay {
     // eslint-disable-next-line no-control-regex
     const rawError = raw && !this.credentialFilled ? this.redact(raw.replace(/\u001b\[[0-9;]*m/g, '')).slice(0, 4000) : undefined;
     this.record(step, 'failed', started, { error, screenshotPath, rawError });
-    return { ok: false, status, error };
+    return { ok: false, status, reason, error };
   }
 
   // A picture of where the run stopped when the window is minimized (the

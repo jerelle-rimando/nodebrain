@@ -18,6 +18,7 @@ import { describeFileProblem, resolveInFolder } from './uploadFiles';
 import { forgetPickedFile, registerPickedFile } from './pickedFiles';
 import { rewriteDate } from '../workflows/dateFormat';
 import { sentBeforeStop } from './mayHaveSent';
+import { spreadsheetEnded, spreadsheetStarted } from '../telemetry/workflowStats';
 import { describeStepTarget, didPhrase, getRepairHold, PROGRESS_PICTURE, PROGRESS_STEP, replayEvents, RunStartError, startRun, verbFor } from './replayEngine';
 
 // A spreadsheet batch: the workflow run once for each row of a sheet, one
@@ -425,6 +426,7 @@ async function startSetUpBatch(batchId: string, batch: Batch, rowNumbers: number
   updateBatch(batchId, { status: 'running', sheetHash: sheet.hash, startedAt: at, pausedBecause: undefined });
   writeResults(batchId);
   runLoop(batchId);
+  spreadsheetStarted(picked.size);
 }
 
 // A batch set up but never started goes away with its rows. Once any row has
@@ -544,6 +546,7 @@ export function decideUnsure(batchId: string, rowId: string, choice: unknown): v
 
 function runLoop(batchId: string): void {
   if (loops.has(batchId)) return;
+  const since = new Date().toISOString();
   const p = loop(batchId)
     .catch((err) => {
       console.error('[batch] loop stopped:', err instanceof Error ? err.message : err);
@@ -557,8 +560,16 @@ function runLoop(batchId: string): void {
         updateBatch(batchId, { status: 'paused', pausedBecause: 'Something went wrong inside NodeBrain, so the batch paused. Resume it to carry on.' });
       } catch { /* gone */ }
     })
-    .finally(() => { loops.delete(batchId); writeResults(batchId); });
+    .finally(() => { loops.delete(batchId); writeResults(batchId); batchStats(batchId, since); });
   loops.set(batchId, p);
+}
+
+// Anonymous statistics only; never in the way of the batch.
+function batchStats(batchId: string, since: string): void {
+  try {
+    const batch = getBatch(batchId);
+    if (batch) spreadsheetEnded(batch.workflowId, batch.status, getBatchRows(batchId), since);
+  } catch { /* left out */ }
 }
 
 async function loop(batchId: string): Promise<void> {

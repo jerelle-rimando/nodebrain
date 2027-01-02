@@ -5,6 +5,7 @@ import { fileFieldFacts } from '../workflows/runPlan';
 import { startRun, cancelRun, getRunDetail, isRunActive, markRunBrowserShown, RunStartError } from '../replay/replayEngine';
 import { resolveTakeControl, listTakeControlRequests } from '../browser/takeControl';
 import { raiseSiteWindow } from '../browser/raiseWindow';
+import { featureUsed } from '../telemetry/workflowStats';
 import {
   repairStatus, stoppedScreenshot, finalScreenshot, startRepair, cancelRepair, releaseRun, markOptional, takeStoppedPicture,
   doByHand, runSkips, RepairError,
@@ -204,6 +205,7 @@ workflowRunsRouter.post('/workflow-runs/:id/raise', async (req: Request, res: Re
     return;
   }
   markRunBrowserShown(run.id);
+  featureUsed('watch_run');
   res.json({ success: true, data: { runId: run.id } });
 });
 
