@@ -45,7 +45,7 @@ const AUTH_HEADER = 'x-nodebrain-telemetry-key';
 const MAX_EVENTS_PER_BATCH = 100;
 const MAX_BODY_BYTES = 256 * 1024;
 
-// Mirrors the client scrubber's output shape (electron/main.ts) as defense in
+// The shape the filter in 0.7.0 and earlier gave its events, as defense in
 // depth: anything outside it is not something the app would ever send.
 const MAX_PROPERTY_KEYS = 30;
 const MAX_PROPERTIES_JSON_BYTES = 4 * 1024;
