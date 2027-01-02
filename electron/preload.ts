@@ -42,5 +42,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   telemetry: (eventName: string, properties?: Record<string, unknown>) =>
     ipcRenderer.invoke('telemetry:event', eventName, properties || {}),
   getTelemetryConsent: () => ipcRenderer.invoke('telemetry:get-consent'),
+  // Returns { consent, saved }: what is saved now, and whether that's what was asked for.
   setTelemetryConsent: (consent: 'granted' | 'denied') => ipcRenderer.invoke('telemetry:set-consent', consent),
 });

@@ -5,6 +5,7 @@ export function SettingsPage() {
   const isElectron = !!(window as any).electronAPI;
   const [launchOnStartup, setLaunchOnStartupState] = useState(false);
   const [telemetryEnabled, setTelemetryEnabledState] = useState(false);
+  const [telemetryProblem, setTelemetryProblem] = useState('');
 
   useEffect(() => {
     if (!isElectron) return;
@@ -29,10 +30,15 @@ export function SettingsPage() {
 
   async function handleTelemetryChange(enabled: boolean) {
     try {
-      const consent = await (window as any).electronAPI.setTelemetryConsent(enabled ? 'granted' : 'denied');
+      // The switch shows what is saved, even when that isn't what was asked for.
+      const { consent, saved } = await (window as any).electronAPI.setTelemetryConsent(enabled ? 'granted' : 'denied');
       setTelemetryEnabledState(consent === 'granted');
+      setTelemetryProblem(saved ? '' : enabled
+        ? "NodeBrain couldn't save your choice, so statistics are still off. Try again."
+        : "NodeBrain couldn't save your choice. Nothing is sent for now, but statistics will be on again after a restart. Try again.");
     } catch (err) {
       console.error(err);
+      setTelemetryProblem("NodeBrain couldn't save your choice. Try again.");
     }
   }
 
@@ -74,6 +80,7 @@ export function SettingsPage() {
               <div>
                 <p className="text-sm text-brain-text">Share anonymous usage data</p>
                 <p className="text-xs text-brain-text-dim mt-0.5">Includes feature usage, agents created and run, connected integrations, model provider type, error categories, and setup completion. Never your prompts, agent names, file paths, message contents, or credentials. Off by default.</p>
+                {telemetryProblem && <p role="alert" className="text-xs text-red-400 mt-1">{telemetryProblem}</p>}
               </div>
               <button
                 role="switch"

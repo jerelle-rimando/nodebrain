@@ -10,16 +10,10 @@ import * as os from 'os';
 import { autoUpdater } from 'electron-updater';
 import extractZip from 'extract-zip';
 import { startTelemetrySender, TelemetrySender, TELEMETRY_CONFIG_FILE_NAME } from './telemetrySender';
-import { buildLine, rebuildLine } from './statsEvents';
+import { Statistics, StatisticsState } from './statistics';
 import { resolveVaultSecret, CREDENTIAL_MANAGER_HELP, KeytarLike, ProbeResult } from './vaultKey';
 import { filtersForAccept } from './uploadFilters';
 import { proxyApiRequest } from './apiProxy';
-
-interface TelemetryConsentState {
-  installId: string;
-  firstLaunchAt: string;
-  consent: 'granted' | 'denied' | 'unset';
-}
 
 interface StoreSchema {
   setupComplete: boolean;
@@ -30,10 +24,8 @@ interface StoreSchema {
   vaultKeyCheck?: string;
   onboardingComplete: boolean;
   backendUrl?: string;
-  telemetry: TelemetryConsentState;
-  // Set once the upgrade consent prompt has been shown, whatever the answer,
-  // so it is never shown again (see promptUpgraderForTelemetryConsent).
-  telemetryConsentPrompted?: boolean;
+  // Anonymous statistics: the person's choice and the install ID (statistics.ts).
+  statistics?: StatisticsState;
   // What the person chose in the first-run wizard: 'assistant' (use AI) or
   // 'none' (just record and replay). Lets the app tell "chose no AI" from
   // "AI is broken". Unset on installs that finished setup before the choice
@@ -313,65 +305,22 @@ async function getOrCreateVaultSecret(): Promise<string> {
   return resolvedVaultSecret;
 }
 
-// ── Telemetry: identity ───────────────────────────────────────────────────────
-// installId/firstLaunchAt are minted once and persist across normal use;
-// reset-all-data below decides deliberately whether they survive a data wipe.
-function ensureTelemetryIdentity(): TelemetryConsentState {
-  const existing = store.get('telemetry') as TelemetryConsentState | undefined;
-  if (existing && existing.installId) return existing;
-  const telemetry: TelemetryConsentState = {
-    installId: crypto.randomUUID(),
-    firstLaunchAt: new Date().toISOString(),
-    consent: existing?.consent ?? 'unset',
-  };
-  store.set('telemetry', telemetry);
-  return telemetry;
-}
-
-// ── Telemetry: on-disk queue ──────────────────────────────────────────────────
-// Append-only JSON-lines file, drained by the sender in telemetrySender.ts
-// (see startTelemetryTransport below). Bounded the same way nodebrain-log.txt is bounded, so an
-// unattended queue can't fill someone's disk: once it passes the cap we drop
-// the oldest quarter of events rather than the whole file, since (unlike the
-// log) losing everything here means losing real signal for no reason.
-const TELEMETRY_QUEUE_MAX_BYTES = 5 * 1024 * 1024; // 5 MB
-
-function getTelemetryQueuePath(): string {
-  return path.join(app.getPath('userData'), 'telemetry-queue.jsonl');
-}
-
-function trimTelemetryQueueIfNeeded(queuePath: string): void {
-  let size: number;
-  try {
-    size = fs.statSync(queuePath).size;
-  } catch {
-    return;
-  }
-  if (size <= TELEMETRY_QUEUE_MAX_BYTES) return;
-  try {
-    const lines = fs.readFileSync(queuePath, 'utf8').split('\n').filter(Boolean);
-    const keepFrom = Math.floor(lines.length * 0.25);
-    const kept = lines.slice(keepFrom);
-    fs.writeFileSync(queuePath, kept.length ? kept.join('\n') + '\n' : '');
-  } catch (err) {
-    log(`[TELEMETRY] queue trim failed: ${err}`);
-  }
-}
-
-function appendTelemetryLine(line: string): void {
-  const queuePath = getTelemetryQueuePath();
-  try {
-    fs.appendFileSync(queuePath, line + '\n');
-  } catch (err) {
-    log(`[TELEMETRY] failed to append event (dropped): ${err}`);
-    return;
-  }
-  trimTelemetryQueueIfNeeded(queuePath);
-}
-
-function clearTelemetryQueue(): void {
-  try { fs.rmSync(getTelemetryQueuePath(), { force: true }); } catch { /* ignore */ }
-}
+// ── Anonymous statistics ──────────────────────────────────────────────────────
+// The choice, the install ID and the queue live in statistics.ts; what an
+// event can hold is in statsSchema.ts.
+const statistics = new Statistics({
+  // Its key isn't always one StoreSchema knows (older versions' are deleted).
+  store: {
+    get: (key) => store.get(key as keyof StoreSchema),
+    set: (key, value) => store.set(key, value),
+    delete: (key) => store.delete(key as keyof StoreSchema),
+  },
+  queuePath: path.join(app.getPath('userData'), 'telemetry-queue.jsonl'),
+  appVersion: app.getVersion(),
+  osRelease: os.release(),
+  aiOn: aiInUse,
+  log,
+});
 
 // ── Telemetry: scrubbing layer ────────────────────────────────────────────────
 // Allowlist, not blocklist: a key only reaches the queue if it is explicitly
@@ -499,73 +448,26 @@ function buildTelemetryEnvelope(
   };
 }
 
-// Shared by the renderer IPC path (telemetry:event) and the backend's
-// loopback HTTP path (startTelemetryListener below) — both funnel through
-// this single consent-check → scrub → append pipeline so there's exactly one
-// place that decides what reaches disk. Never throws.
-function processTelemetryEvent(eventName: unknown, properties: unknown): void {
+// ── Anonymous statistics: the one-time question ───────────────────────────────
+// For people already set up who haven't answered it: those who said yes to
+// the earlier statistics, and anyone never asked. New installs answer in the
+// wizard. Only the "Share" button is a yes; Esc, Enter and closing are a no.
+async function askAboutStatistics(): Promise<void> {
   try {
-    const telemetry = store.get('telemetry') as TelemetryConsentState | undefined;
-    if (!telemetry || telemetry.consent !== 'granted') return;
-    if (typeof eventName !== 'string' || !eventName) return;
-
-    const line = buildLine(eventName, properties, {
-      installId: telemetry.installId, appVersion: app.getVersion(), osRelease: os.release(), now: new Date(),
-    });
-    if (line) appendTelemetryLine(line);
-  } catch (err) {
-    // Never throw — telemetry failures must not affect the app.
-    log(`[TELEMETRY] processTelemetryEvent failed (dropped): ${err}`);
-  }
-}
-
-// ── Telemetry: recording a consent decision ───────────────────────────────────
-// The single place consent changes, shared by the wizard and Settings (via
-// telemetry:set-consent) and the upgrade prompt below. Never throws.
-function applyTelemetryConsent(value: 'granted' | 'denied'): 'granted' | 'denied' | 'unset' {
-  try {
-    const telemetry = ensureTelemetryIdentity();
-    store.set('telemetry', { ...telemetry, consent: value });
-    if (value === 'denied') clearTelemetryQueue();
-    log(`[TELEMETRY] consent set to "${value}"`);
-    return value;
-  } catch (err) {
-    log(`[TELEMETRY] set-consent failed: ${err}`);
-    return 'unset';
-  }
-}
-
-// ── Telemetry: one-time consent prompt for upgraders ──────────────────────────
-// The wizard's consent screen only runs while setupComplete is false, so
-// anyone who finished setup on a pre-telemetry build (v0.3.x) sits at 'unset'
-// forever and is never asked. Ask them exactly once with the same wording,
-// without re-running the wizard. The flag is set before the dialog opens, so
-// quitting or crashing with it open still counts as asked. Only the explicit
-// "Send" button grants; "Don't Send", Esc, and closing the dialog all resolve
-// to the default-off answer.
-async function promptUpgraderForTelemetryConsent(): Promise<void> {
-  try {
-    if (!store.get('setupComplete')) return; // new installs get the wizard's screen
-    if (store.get('telemetryConsentPrompted')) return;
-    const telemetry = store.get('telemetry') as TelemetryConsentState | undefined;
-    if (telemetry && telemetry.consent !== 'unset') return;
-
-    store.set('telemetryConsentPrompted', true);
-    log('[TELEMETRY] showing one-time consent prompt (upgraded install, consent unset)');
-
+    if (!statistics.takeQuestion(!!store.get('setupComplete'))) return;
     const options: Electron.MessageBoxOptions = {
       type: 'question',
-      title: 'NodeBrain — Data Sharing',
-      message: 'Help improve NodeBrain?',
+      title: 'NodeBrain',
+      message: 'Share anonymous statistics?',
       detail:
-        'Help improve NodeBrain by sending anonymous data about features used, agents created and run, '
-        + 'which integrations are connected, model provider type, error categories, and setup completion. '
-        + 'Please note that this will not include personal data or any sensitive information, such as your '
-        + 'prompts, agent names, file paths, message contents, or credentials. Nothing from your vault is ever sent.\n\n'
-        + 'Data sharing is off by default. NodeBrain works fully offline either way.\n\n'
-        + 'You can always change this in the Vault tab under Settings.',
-      buttons: ["Don't Send", 'Send Anonymous Statistics'],
-      // Enter, Esc, and the close button all land on "Don't Send".
+        'This helps us see which parts of NodeBrain work and which need fixing.\n\n'
+        + "What we'd receive: roughly how many steps your workflows have, whether runs finish or fail and the type of "
+        + 'problem, roughly how many spreadsheet rows were done, which features you use, whether AI is turned on, and your '
+        + "NodeBrain and Windows versions. A random ID lets us count returning users. It isn't made from your name or your computer.\n\n"
+        + 'What we never receive: the websites you use, what you type, field or workflow names, files or file names, '
+        + 'spreadsheet contents, pictures, or passwords.\n\n'
+        + 'This is off unless you turn it on. You can change it any time in Settings.',
+      buttons: ["Don't share", 'Share anonymous statistics'],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
@@ -573,10 +475,9 @@ async function promptUpgraderForTelemetryConsent(): Promise<void> {
     const { response } = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
       ? await dialog.showMessageBox(mainWindow, options)
       : await dialog.showMessageBox(options);
-
-    applyTelemetryConsent(response === 1 ? 'granted' : 'denied');
+    statistics.setConsent(response === 1);
   } catch (err) {
-    log(`[TELEMETRY] upgrade consent prompt failed: ${err}`);
+    log(`[STATS] the question failed: ${err}`);
   }
 }
 
@@ -608,7 +509,7 @@ function startTelemetryListener(): Promise<void> {
       req.on('end', () => {
         try {
           const parsed = JSON.parse(body || '{}') as { event?: unknown; properties?: unknown };
-          processTelemetryEvent(parsed.event, parsed.properties);
+          statistics.record(parsed.event, parsed.properties);
         } catch (err) {
           log(`[TELEMETRY] loopback listener: bad request body: ${err}`);
         }
@@ -643,12 +544,10 @@ let telemetrySender: TelemetrySender | null = null;
 function startTelemetryTransport(): void {
   try {
     telemetrySender = startTelemetrySender({
-      queuePath: getTelemetryQueuePath(),
-      isConsentGranted: () => {
-        const telemetry = store.get('telemetry') as TelemetryConsentState | undefined;
-        return telemetry?.consent === 'granted';
-      },
-      rebuild: (line) => rebuildLine(line, (store.get('telemetry') as TelemetryConsentState | undefined)?.installId ?? '', new Date()),
+      queuePath: path.join(app.getPath('userData'), 'telemetry-queue.jsonl'),
+      isConsentGranted: () => statistics.isOn(),
+      beforeFlush: () => statistics.recordActive(),
+      rebuilder: () => statistics.rebuilder(),
       log,
       bundledConfigPath: app.isPackaged
         ? path.join(process.resourcesPath, TELEMETRY_CONFIG_FILE_NAME)
@@ -1428,23 +1327,15 @@ function registerIpcHandlers(): void {
     log('Setup marked complete');
   });
 
-  // ── Telemetry ────────────────────────────────────────────────────────────
-  // Every branch is wrapped so a telemetry failure can never surface to (or
-  // affect) the app.
-  ipcMain.handle('telemetry:get-consent', () => {
-    try {
-      return ensureTelemetryIdentity().consent;
-    } catch {
-      return 'unset';
-    }
-  });
+  // ── Anonymous statistics ─────────────────────────────────────────────────
+  ipcMain.handle('telemetry:get-consent', () => statistics.consent());
 
-  ipcMain.handle('telemetry:set-consent', (_event: Electron.IpcMainInvokeEvent, consent: unknown) => {
-    return applyTelemetryConsent(consent === 'granted' ? 'granted' : 'denied');
-  });
+  // Answers with what is really saved, which isn't what was asked for when
+  // saving fails.
+  ipcMain.handle('telemetry:set-consent', (_event: Electron.IpcMainInvokeEvent, consent: unknown) => statistics.setConsent(consent === 'granted'));
 
   ipcMain.handle('telemetry:event', (_event: Electron.IpcMainInvokeEvent, eventName: unknown, properties: unknown) => {
-    processTelemetryEvent(eventName, properties);
+    statistics.record(eventName, properties);
   });
 
   ipcMain.handle('select-folder', async () => {
@@ -1624,23 +1515,10 @@ ipcMain.handle('get-app-version', () => app.getVersion());
       await keytarLib.deletePassword('NodeBrain', 'vault-secret');
     } catch { /* ignore */ }
 
-    // A reset is still the same install for retention purposes — it's not a
-    // new user — but consent does not survive a wipe: someone deliberately
-    // erasing their data shouldn't come back to find they're silently still
-    // opted in. Capture identity before store.clear() wipes it, then restore
-    // it with consent forced back to 'unset'.
-    const preservedTelemetry = store.get('telemetry') as TelemetryConsentState | undefined;
+    statistics.reset();
 
     try { store.clear(); } catch { /* ignore */ }
 
-    try {
-      store.set('telemetry', {
-        installId: preservedTelemetry?.installId ?? crypto.randomUUID(),
-        firstLaunchAt: preservedTelemetry?.firstLaunchAt ?? new Date().toISOString(),
-        consent: 'unset',
-      });
-    } catch { /* ignore */ }
-    clearTelemetryQueue();
 
     app.relaunch();
     app.exit(0);
@@ -1882,6 +1760,7 @@ function registerPowerMonitorListeners(): void {
 app.whenReady().then(async () => {
   process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
   log('App ready');
+  statistics.migrate();
   await startTelemetryListener();
   registerPowerMonitorListeners();
   registerIpcHandlers();
@@ -1899,7 +1778,7 @@ app.whenReady().then(async () => {
   log('Window created');
   // Not awaited: the dialog waits on the user, startup shouldn't. The sender's
   // first flush is a minute out and re-checks consent when it runs.
-  void promptUpgraderForTelemetryConsent();
+  void askAboutStatistics();
   setupAutoUpdater();
   startTelemetryTransport();
 });

@@ -42,10 +42,10 @@ export interface TelemetrySenderOptions {
   isConsentGranted: () => boolean;
   // Runs at the start of every flush, before the queue is read.
   beforeFlush?: () => void;
-  // Makes a queue line again from the fixed lists (statsEvents.ts), or null
-  // when it can't be: then it's removed from the queue and never sent. Only
-  // what this returns goes out, never the line as it was on disk.
-  rebuild: (line: string) => string | null;
+  // Gives what makes a queue line again from the fixed lists (statsEvents.ts),
+  // or null when it can't be: then it's removed from the queue and never
+  // sent. Only what this returns goes out, never the line as it was on disk.
+  rebuilder: () => (line: string) => string | null;
   log: (msg: string) => void;
   // Shipped defaults (electron/telemetry-config.json, copied to resources/).
   bundledConfigPath: string;
@@ -181,7 +181,7 @@ async function postBatch(
     res = await fetch(config.endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [AUTH_HEADER]: config.key },
-      // Lines rebuilt from the fixed lists (opts.rebuild).
+      // Lines rebuilt from the fixed lists (opts.rebuilder).
       body: `[${lines.join(',')}]`,
       signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
     });
@@ -285,7 +285,8 @@ export function startTelemetrySender(opts: TelemetrySenderOptions): TelemetrySen
       log(`[TELEMETRY] backlog over ${TELEMETRY_MAX_EVENTS_PER_FLUSH} events — dropped ${overflow.length} oldest`);
     }
 
-    const rebuilt = lines.map((line) => ({ line, out: opts.rebuild(line) }));
+    const rebuild = opts.rebuilder();
+    const rebuilt = lines.map((line) => ({ line, out: rebuild(line) }));
     const unsendable = rebuilt.filter((e) => e.out === null).map((e) => e.line);
     if (unsendable.length > 0) {
       removeQueueLines(queuePath, unsendable, log);
