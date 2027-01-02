@@ -9,6 +9,7 @@ Entries before 0.6.0 are taken from the release notes published with each versio
 ### Better
 
 - Watch this run: a button on the run and spreadsheet screens that shows the browser so you can follow along.
+- Anonymous statistics now cover workflows and spreadsheets only, with stricter privacy. They are still off unless you turn them on, and people who shared before are asked again.
 
 ### Fixes
 
