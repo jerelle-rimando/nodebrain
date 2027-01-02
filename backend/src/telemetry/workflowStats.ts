@@ -13,12 +13,14 @@ import {
 import type { WorkflowRun, WorkflowRunStatus, WorkflowStep } from '../../shared-types';
 import type { BatchRow } from '../db/batchRepository';
 import { getStepsByVersion, getWorkflowById } from '../db/workflowRepository';
-import { sendStats } from '../utils/telemetry';
 
 export type { FailureReason };
 
+// To Electron main, over the private channel it opened when it started this
+// process. Nothing else can send on it: there is no address to reach. A
+// backend started any other way has no channel, and sends nothing.
 function send<E extends StatsEventName>(event: E, properties: StatsProperties<E>): void {
-  sendStats(event, properties);
+  process.send?.({ type: 'nodebrain:stats', event, properties }, undefined, undefined, () => { /* main went away */ });
 }
 
 function quietly(work: () => void): void {

@@ -481,60 +481,6 @@ async function askAboutStatistics(): Promise<void> {
   }
 }
 
-// ── Telemetry: loopback listener for the backend ──────────────────────────────
-// A separate tiny HTTP server bound to 127.0.0.1, distinct from the frontend
-// static-file proxy (serveStaticFrontend below) — the backend process (which
-// has no access to `store` or the scrubber directly) POSTs events here and
-// main re-runs consent + scrubbing before appending, so main stays the single
-// writer of telemetry-queue.jsonl. Bound to an OS-assigned ephemeral port
-// (0) rather than a fixed one to avoid any chance of colliding with
-// BACKEND_PORT/FRONTEND_PORT/OLLAMA_PORT; the resolved port is handed to the
-// backend at spawn time as an env var (see startBackend below) since main
-// always starts this listener before spawning the backend.
-let telemetryListenerPort: number | null = null;
-
-function startTelemetryListener(): Promise<void> {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      if (req.method !== 'POST') {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      let body = '';
-      req.on('data', (chunk) => {
-        body += chunk;
-        if (body.length > 64 * 1024) req.destroy(); // guard against a runaway body
-      });
-      req.on('end', () => {
-        try {
-          const parsed = JSON.parse(body || '{}') as { event?: unknown; properties?: unknown };
-          statistics.record(parsed.event, parsed.properties);
-        } catch (err) {
-          log(`[TELEMETRY] loopback listener: bad request body: ${err}`);
-        }
-        try { res.writeHead(204); res.end(); } catch { /* client already gone */ }
-      });
-      req.on('error', () => {
-        try { res.writeHead(400); res.end(); } catch { /* ignore */ }
-      });
-    });
-
-    server.on('error', (err) => {
-      log(`[TELEMETRY] loopback listener failed to start: ${err}`);
-      telemetryListenerPort = null;
-      resolve(); // never block app startup over telemetry
-    });
-
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      telemetryListenerPort = (addr && typeof addr === 'object') ? addr.port : null;
-      log(`[TELEMETRY] loopback listener on 127.0.0.1:${telemetryListenerPort}`);
-      resolve();
-    });
-  });
-}
-
 // ── Telemetry: transport ──────────────────────────────────────────────────────
 // Starts the background sender. Synchronous and cheap — it only arms a timer;
 // the first read of the queue happens a minute later, and only if consent is
@@ -601,7 +547,6 @@ async function startBackend(): Promise<void> {
       NODE_ENV: 'production',
       ELECTRON_RUN_AS_NODE: '1',
       ELECTRON_RUN: 'true',
-      ...(telemetryListenerPort && { NODEBRAIN_TELEMETRY_PORT: String(telemetryListenerPort) }),
       NODEBRAIN_AI_IN_USE: aiInUse() ? '1' : '0',
       ...(!isDev && { NODEBRAIN_DATA_DIR: path.join(app.getPath('userData'), 'data') }),
       ...(hasBundledNpm && { NODEBRAIN_NPX_CLI: npxCli, NODEBRAIN_NODE_SHIM_DIR: nodeShimDir }),
@@ -633,6 +578,14 @@ async function startBackend(): Promise<void> {
   const started = backendProcess;
   started.on('message', (msg: unknown) => {
     if ((msg as { type?: unknown } | null)?.type === 'nodebrain:hello') sendBackendConfig(started);
+  });
+
+  // Anonymous statistics come from the backend on the same private channel.
+  // There is no address or port for them, so no other program and no web page
+  // can add any.
+  started.on('message', (msg: unknown) => {
+    const m = msg as { type?: unknown; event?: unknown; properties?: unknown } | null;
+    if (m?.type === 'nodebrain:stats') statistics.record(m.event, m.properties);
   });
 
   backendProcess.stdout?.on('data', (data: Buffer) => log(`[Backend] ${data.toString().trim()}`));
@@ -1334,10 +1287,6 @@ function registerIpcHandlers(): void {
   // saving fails.
   ipcMain.handle('telemetry:set-consent', (_event: Electron.IpcMainInvokeEvent, consent: unknown) => statistics.setConsent(consent === 'granted'));
 
-  ipcMain.handle('telemetry:event', (_event: Electron.IpcMainInvokeEvent, eventName: unknown, properties: unknown) => {
-    statistics.record(eventName, properties);
-  });
-
   ipcMain.handle('select-folder', async () => {
     const result = await dialog.showOpenDialog(mainWindow!, {
       properties: ['openDirectory'],
@@ -1761,7 +1710,6 @@ app.whenReady().then(async () => {
   process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
   log('App ready');
   statistics.migrate();
-  await startTelemetryListener();
   registerPowerMonitorListeners();
   registerIpcHandlers();
   log('IPC handlers registered');
