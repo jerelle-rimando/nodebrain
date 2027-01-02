@@ -7,7 +7,13 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  // Invocation logs hold each request's headers, and with them the sender's IP
+  // address (cf-connecting-ip), for up to 7 days. PRIVACY.md says we don't keep
+  // it, so they stay off. What the Worker logs itself (console.*) is kept.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  },
 
   "d1_databases": [
     {
